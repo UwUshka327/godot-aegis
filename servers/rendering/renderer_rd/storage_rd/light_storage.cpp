@@ -374,6 +374,35 @@ bool LightStorage::light_get_allow_contact_shadows(RID p_light) const {
 	return light->allow_contact_shadows;
 }
 
+bool LightStorage::Light::is_distance_faded_out(real_t p_distance) const {
+	const float fade_begin = distance_fade_begin;
+	const float fade_length = distance_fade_length;
+	return distance_fade && p_distance > fade_begin && p_distance > fade_begin + fade_length;
+}
+
+bool LightStorage::light_is_distance_faded_out(RID p_light, real_t p_distance) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, true);
+	return light->is_distance_faded_out(p_distance);
+}
+
+float LightStorage::Light::get_shadow_opacity_at_distance(real_t p_distance) const {
+	const float fade_begin = distance_fade_shadow;
+	const float fade_length = distance_fade_length;
+	const float opacity = param[RSE::LIGHT_PARAM_SHADOW_OPACITY];
+	if (distance_fade && p_distance > fade_begin) {
+		return opacity * Math::smoothstep(0.0f, 1.0f, 1.0f - float(p_distance - fade_begin) / fade_length);
+	}
+	return opacity;
+}
+
+bool LightStorage::light_has_positional_contact_shadows(RID p_light, real_t p_distance) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, false);
+
+	return light->shadow && light->allow_contact_shadows && light->get_shadow_opacity_at_distance(p_distance) > 0.0f;
+}
+
 void LightStorage::light_omni_set_shadow_mode(RID p_light, RSE::LightOmniShadowMode p_mode) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -898,7 +927,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const real_t max_dist = light->distance_fade_begin + light->distance_fade_length;
+					const real_t max_dist = light->distance_fade_begin + MAX(light->distance_fade_length, 0.0f);
 					if (dist_sq > max_dist * max_dist) {
 						continue;
 					}
@@ -916,7 +945,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const real_t max_dist = light->distance_fade_begin + light->distance_fade_length;
+					const real_t max_dist = light->distance_fade_begin + MAX(light->distance_fade_length, 0.0f);
 					if (dist_sq > max_dist * max_dist) {
 						continue;
 					}
@@ -1013,25 +1042,14 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 		light_data.attenuation = light->param[RSE::LIGHT_PARAM_ATTENUATION];
 
-		// Reuse fade begin, fade length and distance for shadow LOD determination later.
-		float fade_begin = 0.0;
-		float fade_shadow = 0.0;
-		float fade_length = 0.0;
-
 		float fade = 1.0;
-		float shadow_opacity_fade = 1.0;
 		if (light->distance_fade) {
-			fade_begin = light->distance_fade_begin;
-			fade_shadow = light->distance_fade_shadow;
-			fade_length = light->distance_fade_length;
+			const float fade_begin = light->distance_fade_begin;
+			const float fade_length = light->distance_fade_length;
 
 			// Use `smoothstep()` to make opacity changes more gradual and less noticeable to the player.
 			if (distance > fade_begin) {
 				fade = Math::smoothstep(0.0f, 1.0f, 1.0f - float(distance - fade_begin) / fade_length);
-			}
-
-			if (distance > fade_shadow) {
-				shadow_opacity_fade = Math::smoothstep(0.0f, 1.0f, 1.0f - float(distance - fade_shadow) / fade_length);
 			}
 		}
 
@@ -1103,6 +1121,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 			}
 		}
 		light_data.mask = light->cull_mask;
+
+		const int64_t contact_shadow_index = type == RSE::LIGHT_AREA ? -1 : p_render_data->positional_contact_shadows.find(light_instance->self);
+		light_data.sscs_index = contact_shadow_index >= 0 ? p_render_data->contact_shadows.size() + uint32_t(contact_shadow_index) : 0xffffffff;
 
 		light_data.atlas_rect[0] = 0;
 		light_data.atlas_rect[1] = 0;
@@ -1190,7 +1211,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 		// We should populate shadow atlas properties only when active shadows are rendered
 		if (has_shadow) {
-			light_data.shadow_opacity = light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY] * shadow_opacity_fade;
+			light_data.shadow_opacity = light->get_shadow_opacity_at_distance(distance);
 
 			float shadow_texel_size = light_instance_get_shadow_texel_size(light_instance->self, p_shadow_atlas);
 			light_data.shadow_normal_bias = light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * shadow_texel_size * 10.0;
