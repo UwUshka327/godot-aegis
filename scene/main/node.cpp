@@ -1557,7 +1557,7 @@ void Node::_validate_child_name(Node *p_child, bool p_force_human_readable) {
 			// Optimized version of the code below:
 			// String name = "@" + String(p_child->get_name()) + "@" + itos(node_hrcr_count.get());
 			uint32_t c = node_hrcr_count.get();
-			String cn = p_child->get_class_name().string();
+			const String &cn = p_child->get_class_name().string();
 			const char32_t *cn_ptr = cn.ptr();
 			uint32_t cn_length = cn.length();
 			uint32_t c_chars = String::num_characters(c);
@@ -1576,7 +1576,7 @@ void Node::_validate_child_name(Node *p_child, bool p_force_human_readable) {
 				str[--idx] = '0' + (c % 10);
 				c /= 10;
 			}
-			p_child->data.name = String(str);
+			p_child->data.name = StringName(str);
 		}
 	}
 }

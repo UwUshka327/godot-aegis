@@ -2239,6 +2239,8 @@ void RasterizerSceneGLES3::_render_shadows(const RenderDataGLES3 *p_render_data,
 	if (render_shadows) {
 		RENDER_TIMESTAMP("Render Shadows");
 
+		const float shadow_lod_threshold = (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) ? 0.0f : p_render_data->screen_mesh_lod_threshold;
+
 		// Render cubemap shadows.
 		for (const int &index : cube_shadows) {
 			_render_shadow_pass(p_render_data->render_shadows[index].light, p_render_data->shadow_atlas, p_render_data->render_shadows[index].pass, p_render_data->render_shadows[index].instances, lod_distance_multiplier, p_render_data->screen_mesh_lod_threshold, p_render_data->render_info, p_viewport_size, p_render_data->cam_transform);
@@ -2397,14 +2399,12 @@ void RasterizerSceneGLES3::_render_shadow_pass(RID p_light, RID p_shadow_atlas, 
 
 	_setup_environment(&render_data, true, p_viewport_size, false, Color(), use_pancake, shadow_bias);
 
-	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) {
-		render_data.screen_mesh_lod_threshold = 0.0;
-	} else {
-		render_data.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
-	}
+	render_data.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
 
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, PASS_MODE_SHADOW);
-	render_list[RENDER_LIST_SECONDARY].sort_by_key();
+	if (render_list[RENDER_LIST_SECONDARY].elements.size() > 1) {
+		render_list[RENDER_LIST_SECONDARY].sort_by_key();
+	}
 
 	glBindFramebuffer(GL_FRAMEBUFFER, shadow_fb);
 	glViewport(atlas_rect.position.x, atlas_rect.position.y, atlas_rect.size.x, atlas_rect.size.y);
