@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Aegis Engine">
+  <defs>
+    <clipPath id="aegis-inner-clip">
+      <path d="M64 12 L110 39 V76 L64 115 L18 76 V39 Z"/>
+    </clipPath>
+    <g id="aegis-letter-shape">
+      <polygon points="64,39 36,88 48,88 64,60 80,88 92,88"/>
+      <polygon points="64,73.5 55.7,88 80.5,88 75.4,79.5 67.6,79.5"/>
+    </g>
+  </defs>
+
+  <path d="M64 8 L114 37 V78 L64 120 L14 78 V37 Z" fill="#0B0914"/>
+
+  <g clip-path="url(#aegis-inner-clip)">
+    <rect x="14" y="8" width="50" height="112" fill="#A855F7"/>
+    <rect x="64" y="8" width="50" height="112" fill="#581C87"/>
+    <polygon points="18,39 64,12 64,23.5 18,50.5" fill="#C4B5FD"/>
+    <polygon points="64,12 110,39 110,50.5 64,23.5" fill="#A78BFA"/>
+
+    <polygon points="64,58 47,88 81,88" fill="#FFFFFF"/>
+
+    <use href="#aegis-letter-shape" fill="#0B0914"/>
+  </g>
+</svg>
