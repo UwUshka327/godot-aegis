@@ -86,9 +86,9 @@ _aegis/
 ## Building on Windows
 
 1. Install **Visual Studio** with the *Desktop development with C++* workload and **Python 3**.
-2. Run `_aegis/build_aegis.bat` from the repository root (auto-detects `vswhere.exe` / `vcvars64.bat`, installs `scons` and `zstandard` if missing, and builds the editor with `optimize=speed`, `d3d12=no`, `accesskit=no`, and `.scons_cache`).
+2. Run `build_aegis.bat` from the repository root (auto-detects `vswhere.exe` / `vcvars64.bat`, installs `scons` and `zstandard` if missing, and builds the editor with `optimize=speed`, `d3d12=no`, `accesskit=no`, and `.scons_cache`).
    * Optional flags: `build_aegis.bat lto`, `build_aegis.bat clean`, `build_aegis.bat noprompt`.
-3. Launch the compiled editor with `_aegis/run_aegis.bat`.
+3. Launch the compiled editor with `run_aegis.bat`.
 
 For other platforms, see the [official Godot compilation docs](https://godotengine.org).
 
