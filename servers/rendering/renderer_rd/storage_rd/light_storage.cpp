@@ -742,6 +742,14 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	r_directional_light_soft_shadows = false;
 
+	RendererSceneRenderRD *scene_render = RendererSceneRenderRD::get_singleton();
+	const bool use_physical_light_units = scene_render->is_using_physical_light_units();
+	const float exposure_normalization = p_render_data->camera_attributes.is_valid()
+			? RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes)
+			: 1.0f;
+	const uint64_t current_frame = RSG::rasterizer->get_frame_number();
+	const Vector3 cam_origin = p_camera_transform.origin;
+
 	for (int i = 0; i < (int)p_lights.size(); i++) {
 		LightInstance *light_instance = light_instance_owner.get_or_null(p_lights[i]);
 		if (!light_instance) {
@@ -888,24 +896,17 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					continue;
 				}
 
-				Transform3D light_transform = light_instance->transform;
-				const real_t distance = p_camera_transform.origin.distance_to(light_transform.origin);
-
+				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const float fade_begin = light->distance_fade_begin;
-					const float fade_length = light->distance_fade_length;
-
-					if (distance > fade_begin) {
-						if (distance > fade_begin + fade_length) {
-							// Out of range, don't draw this light to improve performance.
-							continue;
-						}
+					const real_t max_dist = light->distance_fade_begin + light->distance_fade_length;
+					if (dist_sq > max_dist * max_dist) {
+						continue;
 					}
 				}
 
 				omni_light_sort[omni_light_count].light_instance = light_instance;
 				omni_light_sort[omni_light_count].light = light;
-				omni_light_sort[omni_light_count].depth = distance;
+				omni_light_sort[omni_light_count].depth = Math::sqrt(dist_sq);
 				omni_light_count++;
 			} break;
 			case RSE::LIGHT_SPOT: {
@@ -913,24 +914,17 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					continue;
 				}
 
-				Transform3D light_transform = light_instance->transform;
-				const real_t distance = p_camera_transform.origin.distance_to(light_transform.origin);
-
+				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const float fade_begin = light->distance_fade_begin;
-					const float fade_length = light->distance_fade_length;
-
-					if (distance > fade_begin) {
-						if (distance > fade_begin + fade_length) {
-							// Out of range, don't draw this light to improve performance.
-							continue;
-						}
+					const real_t max_dist = light->distance_fade_begin + light->distance_fade_length;
+					if (dist_sq > max_dist * max_dist) {
+						continue;
 					}
 				}
 
 				spot_light_sort[spot_light_count].light_instance = light_instance;
 				spot_light_sort[spot_light_count].light = light;
-				spot_light_sort[spot_light_count].depth = distance;
+				spot_light_sort[spot_light_count].depth = Math::sqrt(dist_sq);
 				spot_light_count++;
 			} break;
 			case RSE::LIGHT_AREA: {
@@ -938,29 +932,22 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					continue;
 				}
 
-				Transform3D light_transform = light_instance->transform;
-				const real_t distance = p_camera_transform.origin.distance_to(light_transform.origin);
-
+				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const float fade_begin = light->distance_fade_begin;
-					const float fade_length = light->distance_fade_length;
-
-					if (distance > fade_begin) {
-						if (distance > fade_begin + fade_length) {
-							// Out of range, don't draw this light, to improve performance.
-							continue;
-						}
+					const real_t max_dist = light->distance_fade_begin + light->distance_fade_length;
+					if (dist_sq > max_dist * max_dist) {
+						continue;
 					}
 				}
 
 				area_light_sort[area_light_count].light_instance = light_instance;
 				area_light_sort[area_light_count].light = light;
-				area_light_sort[area_light_count].depth = distance;
+				area_light_sort[area_light_count].depth = Math::sqrt(dist_sq);
 				area_light_count++;
 			}
 		}
 
-		light_instance->last_pass = RSG::rasterizer->get_frame_number();
+		light_instance->last_pass = current_frame;
 	}
 
 	if (omni_light_count) {
@@ -978,7 +965,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		sorter.sort(area_light_sort, area_light_count);
 	}
 
-	bool using_forward_ids = forward_id_storage->uses_forward_ids();
+	const bool using_forward_ids = forward_id_storage->uses_forward_ids();
+	const ShadowAtlas *shadow_atlas_ptr = p_using_shadows ? shadow_atlas_owner.get_or_null(p_shadow_atlas) : nullptr;
+	const float shadows_quality_radius = scene_render->shadows_quality_radius_get();
 
 	for (uint32_t i = 0; i < (omni_light_count + spot_light_count + area_light_count); i++) {
 		uint32_t index;
@@ -1048,26 +1037,21 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 		float energy = sign * light->param[RSE::LIGHT_PARAM_ENERGY] * fade;
 
-		if (RendererSceneRenderRD::get_singleton()->is_using_physical_light_units()) {
+		if (use_physical_light_units) {
 			energy *= light->param[RSE::LIGHT_PARAM_INTENSITY];
 
-			// Convert from Luminous Power to Luminous Intensity
 			if (type == RSE::LIGHT_OMNI) {
-				energy *= 1.0 / (Math::PI * 4.0);
+				energy *= float(1.0 / (Math::PI * 4.0));
 			} else if (type == RSE::LIGHT_AREA) {
-				energy *= 1.0 / (Math::PI * 2.0);
+				energy *= float(1.0 / (Math::PI * 2.0));
 			} else {
-				// Spot Lights are not physically accurate, Luminous Intensity should change in relation to the cone angle.
-				// We make this assumption to keep them easy to control.
-				energy *= 1.0 / Math::PI;
+				energy *= float(1.0 / Math::PI);
 			}
 		} else {
-			energy *= Math::PI;
+			energy *= float(Math::PI);
 		}
 
-		if (p_render_data->camera_attributes.is_valid()) {
-			energy *= RSG::camera_attributes->camera_attributes_get_exposure_normalization_factor(p_render_data->camera_attributes);
-		}
+		energy *= exposure_normalization;
 
 		light_data.color[0] = linear_col.r * energy;
 		light_data.color[1] = linear_col.g * energy;
@@ -1160,10 +1144,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		}
 
 		const bool needs_shadow =
-				p_using_shadows &&
-				owns_shadow_atlas(p_shadow_atlas) &&
-				shadow_atlas_owns_light_instance(p_shadow_atlas, light_instance->self) &&
-				light->shadow;
+				shadow_atlas_ptr != nullptr &&
+				light->shadow &&
+				shadow_atlas_ptr->shadow_owners.has(light_instance->self);
 
 		bool in_shadow_range = true;
 		if (needs_shadow && light->distance_fade) {
@@ -1232,34 +1215,28 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 			if (type == RSE::LIGHT_OMNI) {
 				if (size > 0.0 && light_data.soft_shadow_scale > 0.0) {
-					// Only enable PCSS-like soft shadows if blurring is enabled.
-					// Otherwise, performance would decrease with no visual difference.
 					light_data.soft_shadow_size = size;
 				} else {
 					light_data.soft_shadow_size = 0.0;
-					light_data.soft_shadow_scale *= RendererSceneRenderRD::get_singleton()->shadows_quality_radius_get(); // Only use quality radius for PCF
+					light_data.soft_shadow_scale *= shadows_quality_radius;
 				}
 
 				light_data.direction[0] = omni_offset.x * float(rect.size.width);
 				light_data.direction[1] = omni_offset.y * float(rect.size.height);
 			} else if (type == RSE::LIGHT_AREA) {
 				if (light_data.size > 0.0 && light_data.soft_shadow_scale > 0.0) {
-					// Only enable PCSS-like soft shadows if blurring is enabled.
-					// Otherwise, performance would decrease with no visual difference.
 					light_data.soft_shadow_size = light_data.size;
 				} else {
 					light_data.soft_shadow_size = 0.0;
-					light_data.soft_shadow_scale *= RendererSceneRenderRD::get_singleton()->shadows_quality_radius_get(); // Only use quality radius for PCF
+					light_data.soft_shadow_scale *= shadows_quality_radius;
 				}
 			} else if (type == RSE::LIGHT_SPOT) {
 				if (size > 0.0 && light_data.soft_shadow_scale > 0.0) {
-					// Only enable PCSS-like soft shadows if blurring is enabled.
-					// Otherwise, performance would decrease with no visual difference.
-					float half_np = cm.get_z_near() * Math::tan(Math::deg_to_rad(spot_angle));
-					light_data.soft_shadow_size = (size * 0.5 / radius) / (half_np / cm.get_z_near()) * rect.size.width;
+					float tan_spot = Math::tan(Math::deg_to_rad(spot_angle));
+					light_data.soft_shadow_size = (size * 0.5f / (radius * tan_spot)) * rect.size.width;
 				} else {
 					light_data.soft_shadow_size = 0.0;
-					light_data.soft_shadow_scale *= RendererSceneRenderRD::get_singleton()->shadows_quality_radius_get(); // Only use quality radius for PCF
+					light_data.soft_shadow_scale *= shadows_quality_radius;
 				}
 				light_data.shadow_bias *= MAX(light_data.soft_shadow_scale, 1.0f);
 			}
@@ -2003,11 +1980,10 @@ void LightStorage::update_reflection_probe_buffer(RenderDataRD *p_render_data, c
 			continue;
 		}
 		ReflectionProbe *probe = reflection_probe_owner.get_or_null(rpi->probe);
-		Vector3 extents = probe->size / 2;
-		float probe_size = extents.length();
+		Vector3 extents = probe->size * 0.5f;
 
 		reflection_sort[reflection_count].probe_instance = rpi;
-		reflection_sort[reflection_count].size = -probe_size;
+		reflection_sort[reflection_count].size = -extents.length_squared();
 		reflection_count++;
 	}
 

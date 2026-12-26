@@ -283,6 +283,7 @@ public:
 			FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN = (1 << 22),
 			FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY = (1 << 23),
 			FLAG_IGNORE_ALL_CULLING = (1 << 24),
+			FLAG_LIGHT_HAS_SHADOW = (1 << 25),
 		};
 
 		uint32_t flags = 0;
@@ -904,7 +905,27 @@ public:
 		PagedArray<RenderGeometryInstance *> sdfgi_region_geometry_instances[SDFGI_MAX_CASCADES * SDFGI_MAX_REGIONS_PER_CASCADE];
 		PagedArray<RID> sdfgi_cascade_lights[SDFGI_MAX_CASCADES];
 
+		// Aegis: Thread-local deferred queues to eliminate SpinLock contention in _scene_cull
+		LocalVector<RID> shadow_visible_lights;
+		LocalVector<InstanceReflectionProbeData *> dirty_reflection_probes;
+		LocalVector<InstanceVoxelGIData *> dirty_voxel_gi;
+		LocalVector<RID> active_particles;
+		LocalVector<InstanceVisibilityNotifierData *> visible_notifiers;
+		LocalVector<RenderGeometryInstance *> dirty_projector_softshadow_geoms;
+		struct LightmapCaptureUpdate {
+			RenderGeometryInstance *geom;
+			const Color *sh;
+		};
+		LocalVector<LightmapCaptureUpdate> lightmap_capture_updates;
+
 		void clear() {
+			shadow_visible_lights.clear();
+			dirty_reflection_probes.clear();
+			dirty_voxel_gi.clear();
+			active_particles.clear();
+			visible_notifiers.clear();
+			dirty_projector_softshadow_geoms.clear();
+			lightmap_capture_updates.clear();
 			geometry_instances.clear();
 			lights.clear();
 			light_instances.clear();
@@ -930,6 +951,13 @@ public:
 		}
 
 		void reset() {
+			shadow_visible_lights.reset();
+			dirty_reflection_probes.reset();
+			dirty_voxel_gi.reset();
+			active_particles.reset();
+			visible_notifiers.reset();
+			dirty_projector_softshadow_geoms.reset();
+			lightmap_capture_updates.reset();
 			geometry_instances.reset();
 			lights.reset();
 			light_instances.reset();
@@ -977,6 +1005,28 @@ public:
 
 			for (int i = 0; i < SDFGI_MAX_CASCADES; i++) {
 				sdfgi_cascade_lights[i].merge_unordered(p_cull_result.sdfgi_cascade_lights[i]);
+			}
+
+			for (uint32_t i = 0; i < p_cull_result.shadow_visible_lights.size(); i++) {
+				shadow_visible_lights.push_back(p_cull_result.shadow_visible_lights[i]);
+			}
+			for (uint32_t i = 0; i < p_cull_result.dirty_reflection_probes.size(); i++) {
+				dirty_reflection_probes.push_back(p_cull_result.dirty_reflection_probes[i]);
+			}
+			for (uint32_t i = 0; i < p_cull_result.dirty_voxel_gi.size(); i++) {
+				dirty_voxel_gi.push_back(p_cull_result.dirty_voxel_gi[i]);
+			}
+			for (uint32_t i = 0; i < p_cull_result.active_particles.size(); i++) {
+				active_particles.push_back(p_cull_result.active_particles[i]);
+			}
+			for (uint32_t i = 0; i < p_cull_result.visible_notifiers.size(); i++) {
+				visible_notifiers.push_back(p_cull_result.visible_notifiers[i]);
+			}
+			for (uint32_t i = 0; i < p_cull_result.dirty_projector_softshadow_geoms.size(); i++) {
+				dirty_projector_softshadow_geoms.push_back(p_cull_result.dirty_projector_softshadow_geoms[i]);
+			}
+			for (uint32_t i = 0; i < p_cull_result.lightmap_capture_updates.size(); i++) {
+				lightmap_capture_updates.push_back(p_cull_result.lightmap_capture_updates[i]);
 			}
 		}
 

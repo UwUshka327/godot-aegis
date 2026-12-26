@@ -471,49 +471,49 @@ void ClusterBuilderRD::bake_cluster() {
 
 		// Render elements.
 		{
-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+			RenderingDevice *rd = RD::get_singleton();
+			RD::DrawListID draw_list = rd->draw_list_begin(framebuffer);
 			ClusterBuilderSharedDataRD::ClusterRender::PushConstant push_constant = {};
 
-			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, shared->cluster_render.shader_pipelines[use_msaa ? ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_MSAA : ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_NORMAL]);
-			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, cluster_render_uniform_set, 0);
+			rd->draw_list_bind_render_pipeline(draw_list, shared->cluster_render.shader_pipelines[use_msaa ? ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_MSAA : ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_NORMAL]);
+			rd->draw_list_bind_uniform_set(draw_list, cluster_render_uniform_set, 0);
 
-			for (uint32_t i = 0; i < render_element_count;) {
-				push_constant.base_index = i;
-				switch (render_elements[i].type) {
-					case ELEMENT_TYPE_OMNI_LIGHT: {
-						RD::get_singleton()->draw_list_bind_vertex_array(draw_list, shared->sphere_vertex_array);
-						RD::get_singleton()->draw_list_bind_index_array(draw_list, shared->sphere_index_array);
-					} break;
-					case ELEMENT_TYPE_SPOT_LIGHT: {
-						// If the spot angle is above a certain threshold, use a sphere instead of a cone for building the clusters
-						// since the cone gets too flat/large (spot angle close to 90 degrees) or
-						// can't even cover the affected area of the light (spot angle above 90 degrees).
-						if (render_elements[i].has_wide_spot_angle) {
-							RD::get_singleton()->draw_list_bind_vertex_array(draw_list, shared->sphere_vertex_array);
-							RD::get_singleton()->draw_list_bind_index_array(draw_list, shared->sphere_index_array);
-						} else {
-							RD::get_singleton()->draw_list_bind_vertex_array(draw_list, shared->cone_vertex_array);
-							RD::get_singleton()->draw_list_bind_index_array(draw_list, shared->cone_index_array);
-						}
-					} break;
-					case ELEMENT_TYPE_AREA_LIGHT: {
-						RD::get_singleton()->draw_list_bind_vertex_array(draw_list, shared->box_vertex_array);
-						RD::get_singleton()->draw_list_bind_index_array(draw_list, shared->box_index_array);
-					} break;
-					case ELEMENT_TYPE_DECAL:
-					case ELEMENT_TYPE_REFLECTION_PROBE: {
-						RD::get_singleton()->draw_list_bind_vertex_array(draw_list, shared->box_vertex_array);
-						RD::get_singleton()->draw_list_bind_index_array(draw_list, shared->box_index_array);
-					} break;
+			enum BoundShape {
+				BOUND_NONE,
+				BOUND_SPHERE,
+				BOUND_CONE,
+				BOUND_BOX,
+			};
+			BoundShape bound_shape = BOUND_NONE;
+
+			for (uint32_t i = 0; i < render_element_count; i++) {
+				const RenderElementData &el = render_elements[i];
+				BoundShape target_shape = BOUND_BOX;
+				if (el.type == ELEMENT_TYPE_OMNI_LIGHT || (el.type == ELEMENT_TYPE_SPOT_LIGHT && el.has_wide_spot_angle)) {
+					target_shape = BOUND_SPHERE;
+				} else if (el.type == ELEMENT_TYPE_SPOT_LIGHT) {
+					target_shape = BOUND_CONE;
 				}
 
-				RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, sizeof(ClusterBuilderSharedDataRD::ClusterRender::PushConstant));
+				if (target_shape != bound_shape) {
+					bound_shape = target_shape;
+					if (target_shape == BOUND_SPHERE) {
+						rd->draw_list_bind_vertex_array(draw_list, shared->sphere_vertex_array);
+						rd->draw_list_bind_index_array(draw_list, shared->sphere_index_array);
+					} else if (target_shape == BOUND_CONE) {
+						rd->draw_list_bind_vertex_array(draw_list, shared->cone_vertex_array);
+						rd->draw_list_bind_index_array(draw_list, shared->cone_index_array);
+					} else {
+						rd->draw_list_bind_vertex_array(draw_list, shared->box_vertex_array);
+						rd->draw_list_bind_index_array(draw_list, shared->box_index_array);
+					}
+				}
 
-				uint32_t instances = 1;
-				RD::get_singleton()->draw_list_draw(draw_list, true, instances);
-				i += instances;
+				push_constant.base_index = i;
+				rd->draw_list_set_push_constant(draw_list, &push_constant, sizeof(ClusterBuilderSharedDataRD::ClusterRender::PushConstant));
+				rd->draw_list_draw(draw_list, true, 1);
 			}
-			RD::get_singleton()->draw_list_end();
+			rd->draw_list_end();
 		}
 		// Store elements.
 		RENDER_TIMESTAMP("Pack 3D Cluster Elements");

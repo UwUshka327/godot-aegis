@@ -1413,30 +1413,25 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 		const float scaling_3d_scale = (internal_size.width > 0 && target_size.width > 0) ? (float(internal_size.width) / float(target_size.width)) : 1.0f;
 		scene_data.lod_distance_multiplier = lod_distance_multiplier / scaling_3d_scale;
 
-		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) {
-			scene_data.screen_mesh_lod_threshold = 0.0;
-		} else {
-			scene_data.screen_mesh_lod_threshold = p_screen_mesh_lod_threshold;
-		}
+		const RSE::ViewportDebugDraw current_debug_draw = get_debug_draw_mode();
+		scene_data.screen_mesh_lod_threshold = (current_debug_draw == RSE::VIEWPORT_DEBUG_DRAW_DISABLE_LOD) ? 0.0f : p_screen_mesh_lod_threshold;
 
 		if (p_shadow_atlas.is_valid()) {
-			int shadow_atlas_size = light_storage->shadow_atlas_get_size(p_shadow_atlas);
-			scene_data.shadow_atlas_pixel_size.x = 1.0 / shadow_atlas_size;
-			scene_data.shadow_atlas_pixel_size.y = 1.0 / shadow_atlas_size;
+			const float inv_shadow_atlas_size = 1.0f / float(light_storage->shadow_atlas_get_size(p_shadow_atlas));
+			scene_data.shadow_atlas_pixel_size.x = inv_shadow_atlas_size;
+			scene_data.shadow_atlas_pixel_size.y = inv_shadow_atlas_size;
 		}
 		{
-			int directional_shadow_size = light_storage->directional_shadow_get_size();
-			scene_data.directional_shadow_pixel_size.x = 1.0 / directional_shadow_size;
-			scene_data.directional_shadow_pixel_size.y = 1.0 / directional_shadow_size;
+			const float inv_directional_shadow_size = 1.0f / float(light_storage->directional_shadow_get_size());
+			scene_data.directional_shadow_pixel_size.x = inv_directional_shadow_size;
+			scene_data.directional_shadow_pixel_size.y = inv_directional_shadow_size;
 		}
 
 		if (p_environment.is_valid()) {
 			RID sky_rid = environment_get_sky(p_environment);
 			if (sky_rid.is_valid()) {
-				int radiance_size = sky.sky_get_radiance_size(sky_rid);
-				scene_data.radiance_pixel_size = 1.0f / radiance_size;
-				float uv_border_size = sky.sky_get_uv_border_size(sky_rid);
-				scene_data.radiance_border_size = uv_border_size;
+				scene_data.radiance_pixel_size = 1.0f / float(sky.sky_get_radiance_size(sky_rid));
+				scene_data.radiance_border_size = sky.sky_get_uv_border_size(sky_rid);
 			}
 		}
 
@@ -1481,33 +1476,32 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 
 		render_data.render_info = r_render_info;
 
-		if (p_render_buffers.is_valid() && p_reflection_probe.is_null()) {
-			render_data.transparent_bg = texture_storage->render_target_get_transparent(rb->get_render_target());
-			render_data.render_region = texture_storage->render_target_get_render_region(rb->get_render_target());
+		const bool is_main_viewport = p_reflection_probe.is_null();
+		const RID render_target = is_main_viewport ? rb->get_render_target() : RID();
+		if (is_main_viewport) {
+			render_data.transparent_bg = texture_storage->render_target_get_transparent(render_target);
+			render_data.render_region = texture_storage->render_target_get_render_region(render_target);
 		}
 	}
 
 	PagedArray<RID> empty;
+	const RSE::ViewportDebugDraw dd = get_debug_draw_mode();
 
-	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_OVERDRAW) {
+	if (dd == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED || dd == RSE::VIEWPORT_DEBUG_DRAW_OVERDRAW) {
 		render_data.lights = &empty;
 		render_data.reflection_probes = &empty;
 		render_data.voxel_gi_instances = &empty;
 		render_data.lightmaps = &empty;
-	}
-
-	if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED ||
-			get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_OVERDRAW ||
-			get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_LIGHTING ||
-			get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_PSSM_SPLITS) {
+		render_data.decals = &empty;
+	} else if (dd == RSE::VIEWPORT_DEBUG_DRAW_LIGHTING || dd == RSE::VIEWPORT_DEBUG_DRAW_PSSM_SPLITS) {
 		render_data.decals = &empty;
 	}
 
 	Color clear_color;
-	if (p_render_buffers.is_valid() && p_reflection_probe.is_null()) {
+	if (p_reflection_probe.is_null()) {
 		clear_color = texture_storage->render_target_get_clear_request_color(rb->get_render_target());
 	} else {
-		clear_color = RSG::texture_storage->get_default_clear_color();
+		clear_color = texture_storage->get_default_clear_color();
 	}
 
 	//calls _pre_opaque_render between depth pre-pass and opaque pass

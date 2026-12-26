@@ -31,6 +31,7 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/worker_thread_pool.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -316,10 +317,12 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RD::DrawListID draw_list = p_draw_list;
 	RD::FramebufferFormatID framebuffer_format = p_framebuffer_Format;
 
+	RD *rd = RD::get_singleton();
+
 	//global scope bindings
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
+	rd->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
+	rd->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
+	rd->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
 
 	RID prev_material_uniform_set;
 
@@ -555,31 +558,37 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			}
 
 			if (prev_vertex_array_rd != vertex_array_rd) {
-				RD::get_singleton()->draw_list_bind_vertex_array(draw_list, vertex_array_rd);
+				rd->draw_list_bind_vertex_array(draw_list, vertex_array_rd);
 				prev_vertex_array_rd = vertex_array_rd;
 			}
 
 			if (prev_index_array_rd != index_array_rd) {
 				if (index_array_rd.is_valid()) {
-					RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
+					rd->draw_list_bind_index_array(draw_list, index_array_rd);
 				}
 				prev_index_array_rd = index_array_rd;
 			}
 
 			if (!pipeline_rd.is_null()) {
-				RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipeline_rd);
+				rd->draw_list_bind_render_pipeline(draw_list, pipeline_rd);
 			}
 
 			if (xforms_uniform_set.is_valid() && prev_xforms_uniform_set != xforms_uniform_set) {
-				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+				rd->draw_list_bind_uniform_set(draw_list, xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
 				prev_xforms_uniform_set = xforms_uniform_set;
 			}
 
 			if (material_uniform_set != prev_material_uniform_set) {
 				// Update uniform set.
-				if (material_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(material_uniform_set)) { // Material may not have a uniform set.
-					RD::get_singleton()->draw_list_bind_uniform_set(draw_list, material_uniform_set, MATERIAL_UNIFORM_SET);
+#ifdef DEBUG_ENABLED
+				if (material_uniform_set.is_valid() && rd->uniform_set_is_valid(material_uniform_set)) { // Material may not have a uniform set.
+					rd->draw_list_bind_uniform_set(draw_list, material_uniform_set, MATERIAL_UNIFORM_SET);
 				}
+#else
+				if (material_uniform_set.is_valid()) {
+					rd->draw_list_bind_uniform_set(draw_list, material_uniform_set, MATERIAL_UNIFORM_SET);
+				}
+#endif
 
 				prev_material_uniform_set = material_uniform_set;
 			}
@@ -603,7 +612,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				push_constant_size = sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader);
 			}
 
-			RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
+			rd->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 
 			uint32_t instance_count = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
 			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
@@ -616,11 +625,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				if (indirect) {
 					WARN_PRINT("Indirect draws are not supported when emulating point size.");
 				}
-				RD::get_singleton()->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
+				rd->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
 			} else if (indirect) {
-				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
+				rd->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
 			} else {
-				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
+				rd->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}
 		}
 
@@ -814,6 +823,50 @@ void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_r
 	}
 }
 
+void RenderForwardClustered::_fill_instance_data_element(uint32_t p_index, FillInstanceDataTask *p_task) {
+	GeometryInstanceSurfaceDataCache *surface = p_task->rl->elements[p_index + p_task->offset];
+	GeometryInstanceForwardClustered *inst = surface->owner;
+	SceneState::InstanceData &instance_data = p_task->gpu_ptr[p_index + p_task->offset];
+
+	if (likely(inst->store_transform_cache)) {
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, instance_data.transform);
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, instance_data.prev_transform);
+
+#ifdef REAL_T_IS_DOUBLE
+		RendererRD::MaterialStorage::split_double(inst->transform.origin.x, &instance_data.transform[3], &instance_data.model_precision[0]);
+		RendererRD::MaterialStorage::split_double(inst->transform.origin.y, &instance_data.transform[7], &instance_data.model_precision[1]);
+		RendererRD::MaterialStorage::split_double(inst->transform.origin.z, &instance_data.transform[11], &instance_data.model_precision[2]);
+		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.x, &instance_data.prev_transform[3], &instance_data.prev_model_precision[0]);
+		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.y, &instance_data.prev_transform[7], &instance_data.prev_model_precision[1]);
+		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.z, &instance_data.prev_transform[11], &instance_data.prev_model_precision[2]);
+#endif
+	} else {
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.transform);
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.prev_transform);
+#ifdef REAL_T_IS_DOUBLE
+		memset(instance_data.model_precision, 0, sizeof(instance_data.model_precision));
+		memset(instance_data.prev_model_precision, 0, sizeof(instance_data.prev_model_precision));
+#endif
+	}
+
+	instance_data.flags = inst->flags_cache;
+	instance_data.gi_offset = inst->gi_offset_cache;
+	instance_data.layer_mask = inst->layer_mask;
+	instance_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
+	instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
+
+	uint32_t material_feedback_index = UINT32_MAX;
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	if (surface->material->material_feedback_rid.is_valid()) {
+		material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(surface->material->material_feedback_rid);
+	}
+#endif
+
+	instance_data.set_compressed_aabb(surface->surface_aabb);
+	instance_data.material_feedback_index = material_feedback_index;
+	instance_data.set_uv_scale(surface->uv_scale);
+}
+
 void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer) {
 	RenderList *rl = &render_list[p_render_list];
 	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
@@ -834,6 +887,15 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
 	}
 
+	FillInstanceDataTask task;
+	task.rl = rl;
+	task.gpu_ptr = scene_state.curr_gpu_ptr[p_render_list];
+	task.offset = p_offset;
+
+	for (uint32_t i = 0; i < element_total; i++) {
+		_fill_instance_data_element(i, &task);
+	}
+
 	uint32_t repeats = 0;
 	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
 	GeometryInstanceSurfaceDataCache::SortKey prev_sort_key = {};
@@ -841,60 +903,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		GeometryInstanceSurfaceDataCache *surface = rl->elements[i + p_offset];
 		GeometryInstanceForwardClustered *inst = surface->owner;
 
-		SceneState::InstanceData instance_data;
-
-		if (likely(inst->store_transform_cache)) {
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, instance_data.transform);
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, instance_data.prev_transform);
-
-#ifdef REAL_T_IS_DOUBLE
-			// Split the origin into two components, the float approximation and the missing precision.
-			// In the shader we will combine these back together to restore the lost precision.
-			RendererRD::MaterialStorage::split_double(inst->transform.origin.x, &instance_data.transform[3], &instance_data.model_precision[0]);
-			RendererRD::MaterialStorage::split_double(inst->transform.origin.y, &instance_data.transform[7], &instance_data.model_precision[1]);
-			RendererRD::MaterialStorage::split_double(inst->transform.origin.z, &instance_data.transform[11], &instance_data.model_precision[2]);
-			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.x, &instance_data.prev_transform[3], &instance_data.prev_model_precision[0]);
-			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.y, &instance_data.prev_transform[7], &instance_data.prev_model_precision[1]);
-			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.z, &instance_data.prev_transform[11], &instance_data.prev_model_precision[2]);
-#endif
-		} else {
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.transform);
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.prev_transform);
-#ifdef REAL_T_IS_DOUBLE
-			memset(instance_data.model_precision, 0, sizeof(instance_data.model_precision));
-			memset(instance_data.prev_model_precision, 0, sizeof(instance_data.prev_model_precision));
-#endif
-		}
-
-		instance_data.flags = inst->flags_cache;
-		instance_data.gi_offset = inst->gi_offset_cache;
-		instance_data.layer_mask = inst->layer_mask;
-		instance_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
-		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
-
-		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
-		uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(surface->surface);
-		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
-
-		if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
-			surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(surface->surface);
-			uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(surface->surface);
-		}
-
-		uint32_t material_feedback_index = UINT32_MAX;
-#ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		if (surface->material->material_feedback_rid.is_valid()) {
-			material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(surface->material->material_feedback_rid);
-		}
-#endif
-
-		instance_data.set_compressed_aabb(surface_aabb);
-		instance_data.material_feedback_index = material_feedback_index;
-		instance_data.set_uv_scale(uv_scale);
-
-		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
-
-		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
+		const bool cant_repeat = (inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH) || inst->mesh_instance.is_valid();
 
 		// Strip out values that do not matter for equivalency.
 		GeometryInstanceSurfaceDataCache::SortKey sort_key = surface->sort;
@@ -902,7 +911,6 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		sort_key.priority = 0;
 
 		if (prev_surface != nullptr && !cant_repeat && prev_sort_key.sort_key1 == sort_key.sort_key1 && prev_sort_key.sort_key2 == sort_key.sort_key2 && prev_surface->uses_lightmap_specular == surface->uses_lightmap_specular && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
-			//this element is the same as the previous one, count repeats to draw it using instancing
 			repeats++;
 		} else {
 			if (repeats > 0) {
@@ -917,15 +925,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		}
 
 		RenderElementInfo &element_info = rl->element_info[p_offset + i];
-
-		// Manually bit shift and OR the "uses_lightmap_specular" value to avoid redundant memory stores generated by the compiler.
 		element_info.value = uint32_t((surface->sort.sort_key1 >> 4) & 0xFFF) | (uint32_t(surface->uses_lightmap_specular) << 12);
 
-		if (cant_repeat) {
-			prev_surface = nullptr;
-		} else {
-			prev_surface = surface;
-		}
+		prev_surface = cant_repeat ? nullptr : surface;
 		prev_sort_key = sort_key;
 	}
 
@@ -976,23 +978,27 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	}
 
 	//fill list
+	rl->elements.reserve(rl->elements.size() + p_render_data->instances->size());
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
 
-		Vector3 center = inst->transform.origin;
-		if (p_render_data->scene_data->cam_orthogonal) {
-			if (inst->use_aabb_center) {
-				center = inst->transformed_aabb.get_support(-near_plane.normal);
+		uint32_t depth_layer = 0;
+		if (p_render_list != RENDER_LIST_SECONDARY) {
+			Vector3 center = inst->transform.origin;
+			if (p_render_data->scene_data->cam_orthogonal) {
+				if (inst->use_aabb_center) {
+					center = inst->transformed_aabb.get_support(-near_plane.normal);
+				}
+				inst->depth = near_plane.distance_to(center) - inst->sorting_offset;
+			} else {
+				if (inst->use_aabb_center) {
+					center = inst->transformed_aabb.position + (inst->transformed_aabb.size * 0.5);
+				}
+				inst->depth = p_render_data->scene_data->cam_transform.origin.distance_to(center) - inst->sorting_offset;
 			}
-			inst->depth = near_plane.distance_to(center) - inst->sorting_offset;
-		} else {
-			if (inst->use_aabb_center) {
-				center = inst->transformed_aabb.position + (inst->transformed_aabb.size * 0.5);
-			}
-			inst->depth = p_render_data->scene_data->cam_transform.origin.distance_to(center) - inst->sorting_offset;
+			depth_layer = CLAMP(int(inst->depth * 16 / z_max), 0, 15);
 		}
-		uint32_t depth_layer = CLAMP(int(inst->depth * 16 / z_max), 0, 15);
 
 		uint32_t flags = inst->base_flags; //fill flags if appropriate
 
@@ -1109,12 +1115,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 		GeometryInstanceSurfaceDataCache *surf = inst->surface_caches;
 
-		float lod_distance = 0.0;
-
+		const bool need_lod = (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0f);
+		float lod_distance = -1.0f;
 		if (p_render_data->scene_data->cam_orthogonal) {
-			lod_distance = 1.0;
-		} else {
-			lod_distance = inst->transformed_aabb.distance_to(p_render_data->scene_data->main_cam_transform.origin);
+			lod_distance = 1.0f;
 		}
 
 		if (unlikely(inst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE && frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame)) {
@@ -1128,7 +1132,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			surf->uses_lightmap_specular = false;
 
 			// LOD
-			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			if (need_lod && surf->has_lod) {
+				if (lod_distance < 0.0f) {
+					lod_distance = inst->transformed_aabb.distance_to(p_render_data->scene_data->main_cam_transform.origin);
+				}
 				uint32_t indices = 0;
 				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, indices);
 				if (p_render_data->render_info) {
@@ -1144,7 +1151,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				surf->sort.lod_index = 0;
 				if (p_render_data->render_info) {
 					// This does not include primitives rendered via indirect draw calls.
-					uint32_t to_draw = mesh_storage->mesh_surface_get_vertices_drawn_count(surf->surface);
+					uint32_t to_draw = surf->vertices_drawn_count;
 					to_draw = _indices_to_primitives(surf->primitive, to_draw);
 					to_draw *= inst->instance_count;
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -1635,11 +1642,16 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 		}
 
+		if (p_render_data->shadow_atlas.is_valid() && p_render_data->render_shadow_count > 0) {
+			light_storage->shadow_atlas_update(p_render_data->shadow_atlas);
+		}
+
 		if (p_render_data->cube_shadows.size()) {
 			RENDER_TIMESTAMP("Render OmniLight Shadows");
 			// Cube shadows are rendered in their own way.
 			for (const int &index : p_render_data->cube_shadows) {
-				_render_shadow_pass(p_render_data->render_shadows[index].light, p_render_data->shadow_atlas, p_render_data->render_shadows[index].pass, p_render_data->render_shadows[index].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, true, true, true, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
+				const RenderShadowData &rsd = p_render_data->render_shadows[index];
+				_render_shadow_pass(rsd.light, p_render_data->shadow_atlas, rsd.pass, rsd.instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, true, true, true, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
 			}
 		}
 
@@ -2794,8 +2806,6 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		ERR_FAIL_COND(!light_storage->owns_shadow_atlas(p_shadow_atlas));
 		ERR_FAIL_COND(!light_storage->shadow_atlas_owns_light_instance(p_shadow_atlas, p_light));
 
-		RSG::light_storage->shadow_atlas_update(p_shadow_atlas);
-
 		uint32_t key = light_storage->shadow_atlas_get_light_instance_key(p_shadow_atlas, p_light);
 
 		uint32_t quadrant = (key >> RendererRD::LightStorage::QUADRANT_SHIFT) & 0x3;
@@ -2806,40 +2816,41 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 
 		uint32_t shadow_atlas_size = light_storage->shadow_atlas_get_size(p_shadow_atlas);
 		uint32_t quadrant_size = shadow_atlas_size >> 1;
+		uint32_t shadow_size = quadrant_size / subdivision;
 
-		atlas_rect.position.x = (quadrant & 1) * quadrant_size;
-		atlas_rect.position.y = (quadrant >> 1) * quadrant_size;
-
-		uint32_t shadow_size = (quadrant_size / subdivision);
-		atlas_rect.position.x += (shadow % subdivision) * shadow_size;
-		atlas_rect.position.y += (shadow / subdivision) * shadow_size;
-
-		atlas_rect.size.width = shadow_size;
-		atlas_rect.size.height = shadow_size;
-
+		const RSE::LightType light_type = light_storage->light_get_type(base);
 		zfar = light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE);
 
-		if (light_storage->light_get_type(base) == RSE::LIGHT_OMNI) {
-			bool wrap = (shadow + 1) % subdivision == 0;
-			dual_paraboloid_offset = wrap ? Vector2i(1 - subdivision, 1) : Vector2i(1, 0);
+		if (light_type == RSE::LIGHT_OMNI && light_storage->light_omni_get_shadow_mode(base) == RSE::LIGHT_OMNI_SHADOW_CUBE) {
+			render_texture = light_storage->get_cubemap(shadow_size / 2);
+			render_fb = light_storage->get_cubemap_fb(shadow_size / 2, p_pass);
 
-			if (light_storage->light_omni_get_shadow_mode(base) == RSE::LIGHT_OMNI_SHADOW_CUBE) {
-				render_texture = light_storage->get_cubemap(shadow_size / 2);
-				render_fb = light_storage->get_cubemap_fb(shadow_size / 2, p_pass);
+			light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
+			light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
+			render_cubemap = true;
+			finalize_cubemap = (p_pass == 5);
 
-				light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
-				light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
-				render_cubemap = true;
-				finalize_cubemap = p_pass == 5;
+			if (finalize_cubemap) {
+				bool wrap = (shadow + 1) % subdivision == 0;
+				dual_paraboloid_offset = wrap ? Vector2i(1 - subdivision, 1) : Vector2i(1, 0);
+				atlas_rect.position.x = (quadrant & 1) * quadrant_size + (shadow % subdivision) * shadow_size;
+				atlas_rect.position.y = (quadrant >> 1) * quadrant_size + (shadow / subdivision) * shadow_size;
+				atlas_rect.size.width = shadow_size;
+				atlas_rect.size.height = shadow_size;
 				atlas_fb = light_storage->shadow_atlas_get_fb(p_shadow_atlas);
-
 				atlas_size = shadow_atlas_size;
+			} else if (p_pass == 0) {
+				_render_shadow_begin();
+			}
+		} else {
+			atlas_rect.position.x = (quadrant & 1) * quadrant_size + (shadow % subdivision) * shadow_size;
+			atlas_rect.position.y = (quadrant >> 1) * quadrant_size + (shadow / subdivision) * shadow_size;
+			atlas_rect.size.width = shadow_size;
+			atlas_rect.size.height = shadow_size;
 
-				if (p_pass == 0) {
-					_render_shadow_begin();
-				}
-
-			} else {
+			if (light_type == RSE::LIGHT_OMNI) {
+				bool wrap = (shadow + 1) % subdivision == 0;
+				dual_paraboloid_offset = wrap ? Vector2i(1 - subdivision, 1) : Vector2i(1, 0);
 				atlas_rect.position.x += 1;
 				atlas_rect.position.y += 1;
 				atlas_rect.size.x -= 2;
@@ -2854,29 +2865,28 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 				using_dual_paraboloid_flip = p_pass == 1;
 				render_fb = light_storage->shadow_atlas_get_fb(p_shadow_atlas);
 				flip_y = true;
+			} else if (light_type == RSE::LIGHT_SPOT) {
+				light_projection = light_storage->light_instance_get_shadow_camera(p_light, 0);
+				light_transform = light_storage->light_instance_get_shadow_transform(p_light, 0);
+
+				render_fb = light_storage->shadow_atlas_get_fb(p_shadow_atlas);
+
+				flip_y = true;
+			} else if (light_type == RSE::LIGHT_AREA) {
+				Vector2 area_size = light_storage->light_area_get_size(base);
+
+				zfar = light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE) + area_size.length() / 2.0;
+
+				light_transform = light_storage->light_instance_get_shadow_transform(p_light, 0);
+
+				light_projection = light_storage->light_instance_get_shadow_camera(p_light, 0);
+
+				render_fb = light_storage->shadow_atlas_get_fb(p_shadow_atlas);
+
+				flip_y = true;
+
+				using_dual_paraboloid = true;
 			}
-
-		} else if (light_storage->light_get_type(base) == RSE::LIGHT_SPOT) {
-			light_projection = light_storage->light_instance_get_shadow_camera(p_light, 0);
-			light_transform = light_storage->light_instance_get_shadow_transform(p_light, 0);
-
-			render_fb = light_storage->shadow_atlas_get_fb(p_shadow_atlas);
-
-			flip_y = true;
-		} else if (light_storage->light_get_type(base) == RSE::LIGHT_AREA) {
-			Vector2 area_size = light_storage->light_area_get_size(base);
-
-			zfar = light_storage->light_get_param(base, RSE::LIGHT_PARAM_RANGE) + area_size.length() / 2.0;
-
-			light_transform = light_storage->light_instance_get_shadow_transform(p_light, 0);
-
-			light_projection = light_storage->light_instance_get_shadow_camera(p_light, 0);
-
-			render_fb = light_storage->shadow_atlas_get_fb(p_shadow_atlas);
-
-			flip_y = true;
-
-			using_dual_paraboloid = true;
 		}
 	}
 
@@ -4420,7 +4430,13 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	sdcache->sort.uses_projector = ginstance->using_projectors;
 	sdcache->sort.uses_softshadow = ginstance->using_softshadows;
 
-	uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(sdcache->surface);
+	uint64_t format = mesh_storage->mesh_surface_get_format(sdcache->surface);
+	if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+		sdcache->surface_aabb = mesh_storage->mesh_surface_get_aabb(sdcache->surface);
+		sdcache->uv_scale = mesh_storage->mesh_surface_get_uv_scale(sdcache->surface);
+	}
+	sdcache->has_lod = mesh_storage->mesh_surface_has_lod(sdcache->surface);
+	sdcache->vertices_drawn_count = mesh_storage->mesh_surface_get_vertices_drawn_count(sdcache->surface);
 	if (p_material->shader_data->uses_tangent && !p_material->shader_data->writes_tangent && !(format & RSE::ARRAY_FORMAT_TANGENT)) {
 		String shader_path = p_material->shader_data->path.is_empty() ? "" : "(" + p_material->shader_data->path + ")";
 		String mesh_path = mesh_storage->mesh_get_path(p_mesh).is_empty() ? "" : "(" + mesh_storage->mesh_get_path(p_mesh) + ")";

@@ -488,9 +488,11 @@ public:
 
 		int32_t current_lod = -1;
 		r_index_count = s->index_count;
-		for (uint32_t i = 0; i < s->lod_count; i++) {
-			float screen_size = s->lods[i].edge_length * p_model_scale / p_distance_threshold;
-			if (screen_size > p_mesh_lod_threshold) {
+		const float threshold_scaled = p_mesh_lod_threshold * (p_distance_threshold / p_model_scale);
+		const Mesh::Surface::LOD *lods = s->lods;
+		const uint32_t lod_count = s->lod_count;
+		for (uint32_t i = 0; i < lod_count; i++) {
+			if (lods[i].edge_length > threshold_scaled) {
 				break;
 			}
 			current_lod = i;
@@ -498,7 +500,7 @@ public:
 		if (current_lod == -1) {
 			return 0;
 		} else {
-			r_index_count = s->lods[current_lod].index_count;
+			r_index_count = lods[current_lod].index_count;
 			return current_lod + 1;
 		}
 	}
@@ -506,7 +508,7 @@ public:
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
-		if (p_lod == 0) {
+		if (likely(p_lod == 0)) {
 			return s->index_array;
 		} else {
 			return s->lods[p_lod - 1].index_array;
@@ -520,15 +522,18 @@ public:
 
 		//there will never be more than, at much, 3 or 4 versions, so iterating is the fastest way
 
-		for (uint32_t i = 0; i < s->version_count; i++) {
-			if (s->versions[i].input_mask != p_input_mask || s->versions[i].input_motion_vectors != p_input_motion_vectors || s->versions[i].point_size_emulated != p_point_size_emulated) {
+		const Mesh::Surface::Version *versions = s->versions;
+		const uint32_t version_count = s->version_count;
+		for (uint32_t i = 0; i < version_count; i++) {
+			const Mesh::Surface::Version &ver = versions[i];
+			if (ver.input_mask != p_input_mask || ver.input_motion_vectors != p_input_motion_vectors || ver.point_size_emulated != p_point_size_emulated) {
 				// Find the version that matches the inputs required.
 				continue;
 			}
 
 			//we have this version, hooray
-			r_vertex_format = s->versions[i].vertex_format;
-			r_vertex_array_rd = s->versions[i].vertex_array;
+			r_vertex_format = ver.vertex_format;
+			r_vertex_array_rd = ver.vertex_array;
 			s->version_lock.unlock();
 			return;
 		}

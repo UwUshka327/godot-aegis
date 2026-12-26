@@ -491,6 +491,13 @@ private:
 	void _render_list(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element);
 	void _render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags = RD::DRAW_DEFAULT_ALL, const Vector<Color> &p_clear_color_values = Vector<Color>(), float p_clear_depth_value = 0.0, uint32_t p_clear_stencil_value = 0, const Rect2 &p_region = Rect2());
 
+	struct RenderList;
+	struct FillInstanceDataTask {
+		RenderList *rl = nullptr;
+		SceneState::InstanceData *gpu_ptr = nullptr;
+		uint32_t offset = 0;
+	};
+	void _fill_instance_data_element(uint32_t p_index, FillInstanceDataTask *p_task);
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false);
 
@@ -555,6 +562,10 @@ private:
 		uint32_t surface_index = 0;
 		bool uses_lightmap_specular = false;
 		uint32_t color_pass_inclusion_mask = 0;
+		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
+		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
+		uint32_t vertices_drawn_count = 0;
+		bool has_lod = false;
 
 		void *surface = nullptr;
 		RID material_uniform_set;
@@ -717,14 +728,103 @@ private:
 			}
 		};
 
+		struct RadixEntry {
+			uint64_t key1;
+			uint64_t key2;
+			GeometryInstanceSurfaceDataCache *ptr;
+		};
+
+		static void _radix_sort_range(GeometryInstanceSurfaceDataCache **p_elements, uint32_t p_size) {
+			constexpr uint32_t RADIX_THRESHOLD = 512;
+			if (p_size < RADIX_THRESHOLD) {
+				SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
+				sorter.sort(p_elements, p_size);
+				return;
+			}
+
+			thread_local LocalVector<RadixEntry> buf_a;
+			thread_local LocalVector<RadixEntry> buf_b;
+			buf_a.resize(p_size);
+			buf_b.resize(p_size);
+
+			RadixEntry *src = buf_a.ptr();
+			RadixEntry *dst = buf_b.ptr();
+
+			uint64_t diff1 = 0;
+			uint64_t diff2 = 0;
+			const uint64_t first1 = p_elements[0]->sort.sort_key1;
+			const uint64_t first2 = p_elements[0]->sort.sort_key2;
+
+			for (uint32_t i = 0; i < p_size; i++) {
+				GeometryInstanceSurfaceDataCache *el = p_elements[i];
+				const uint64_t k1 = el->sort.sort_key1;
+				const uint64_t k2 = el->sort.sort_key2;
+				src[i] = { k1, k2, el };
+				diff1 |= (k1 ^ first1);
+				diff2 |= (k2 ^ first2);
+			}
+
+			if ((diff1 | diff2) == 0) {
+				return;
+			}
+
+			uint32_t counts[256];
+
+			for (uint32_t byte = 0; byte < 8; byte++) {
+				const uint32_t shift = byte * 8;
+				if (((diff1 >> shift) & 0xFFu) == 0) {
+					continue;
+				}
+				memset(counts, 0, sizeof(counts));
+				for (uint32_t i = 0; i < p_size; i++) {
+					counts[(src[i].key1 >> shift) & 0xFFu]++;
+				}
+				uint32_t sum = 0;
+				for (uint32_t b = 0; b < 256; b++) {
+					uint32_t c = counts[b];
+					counts[b] = sum;
+					sum += c;
+				}
+				for (uint32_t i = 0; i < p_size; i++) {
+					uint32_t bucket = (src[i].key1 >> shift) & 0xFFu;
+					dst[counts[bucket]++] = src[i];
+				}
+				SWAP(src, dst);
+			}
+
+			for (uint32_t byte = 0; byte < 8; byte++) {
+				const uint32_t shift = byte * 8;
+				if (((diff2 >> shift) & 0xFFu) == 0) {
+					continue;
+				}
+				memset(counts, 0, sizeof(counts));
+				for (uint32_t i = 0; i < p_size; i++) {
+					counts[(src[i].key2 >> shift) & 0xFFu]++;
+				}
+				uint32_t sum = 0;
+				for (uint32_t b = 0; b < 256; b++) {
+					uint32_t c = counts[b];
+					counts[b] = sum;
+					sum += c;
+				}
+				for (uint32_t i = 0; i < p_size; i++) {
+					uint32_t bucket = (src[i].key2 >> shift) & 0xFFu;
+					dst[counts[bucket]++] = src[i];
+				}
+				SWAP(src, dst);
+			}
+
+			for (uint32_t i = 0; i < p_size; i++) {
+				p_elements[i] = src[i].ptr;
+			}
+		}
+
 		void sort_by_key() {
-			SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
-			sorter.sort(elements.ptr(), elements.size());
+			_radix_sort_range(elements.ptr(), elements.size());
 		}
 
 		void sort_by_key_range(uint32_t p_from, uint32_t p_size) {
-			SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
-			sorter.sort(elements.ptr() + p_from, p_size);
+			_radix_sort_range(elements.ptr() + p_from, p_size);
 		}
 
 		struct SortByDepth {
