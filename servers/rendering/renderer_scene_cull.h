@@ -833,7 +833,7 @@ public:
 		_FORCE_INLINE_ bool operator()(void *p_data) {
 			Instance *p_instance = (Instance *)p_data;
 
-			if (instance != p_instance && instance->transformed_aabb.intersects(p_instance->transformed_aabb) && (pair_mask & (1 << p_instance->base_type))) {
+			if (instance != p_instance && (pair_mask & (1 << p_instance->base_type)) && instance->transformed_aabb.intersects(p_instance->transformed_aabb)) {
 				//test is more coarse in indexer
 				p_instance->pair_check = pair_pass;
 				InstancePair *pair = pair_allocator->alloc();
@@ -1132,19 +1132,19 @@ public:
 	_FORCE_INLINE_ void _update_instance_lightmap_captures(Instance *p_instance) const;
 	void _unpair_instance(Instance *p_instance);
 
-	struct OmniShadowPreCullItem {
+	struct PositionalShadowPreCullItem {
 		Instance *instance = nullptr;
 		AABB light_aabb;
 		uint32_t caster_mask = 0;
 		LocalVector<Instance *> candidates;
 	};
 
-	struct OmniShadowPreCullTask {
+	struct PositionalShadowPreCullTask {
 		Scenario *scenario = nullptr;
-		OmniShadowPreCullItem *items = nullptr;
+		PositionalShadowPreCullItem *items = nullptr;
 	};
 
-	void _omni_shadow_precull_task(uint32_t p_index, OmniShadowPreCullTask *p_task);
+	void _positional_shadow_precull_task(uint32_t p_index, PositionalShadowPreCullTask *p_task);
 
 	void _light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, real_t p_ground_level, real_t p_fog_length);
 
