@@ -2418,7 +2418,33 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	}
 }
 
-bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers) {
+void RendererSceneCull::_omni_shadow_precull_task(uint32_t p_index, OmniShadowPreCullTask *p_task) {
+	OmniShadowPreCullItem &item = p_task->items[p_index];
+	item.candidates.clear();
+
+	struct CullOmniPreAABB {
+		LocalVector<Instance *> *result;
+		uint32_t caster_mask;
+		_FORCE_INLINE_ bool operator()(void *p_data) {
+			Instance *inst = (Instance *)p_data;
+			if (!inst->visible || !((1 << inst->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !(inst->layer_mask & caster_mask)) {
+				return false;
+			}
+			if (!static_cast<InstanceGeometryData *>(inst->base_data)->can_cast_shadows) {
+				return false;
+			}
+			result->push_back(inst);
+			return false;
+		}
+	};
+
+	CullOmniPreAABB cull_aabb;
+	cull_aabb.result = &item.candidates;
+	cull_aabb.caster_mask = item.caster_mask;
+	p_task->scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(item.light_aabb, cull_aabb);
+}
+
+bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers, const LocalVector<Instance *> *p_precull_candidates) {
 	InstanceLightData *light = static_cast<InstanceLightData *>(p_instance->base_data);
 
 	Transform3D light_transform = p_instance->transform;
@@ -2533,32 +2559,45 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 				Projection cm;
 				cm.set_perspective(90, 1, z_near, radius);
 
-				const AABB light_aabb(light_transform.origin - Vector3(radius, radius, radius), Vector3(radius, radius, radius) * 2.0f);
 				instance_shadow_cull_result.clear();
 
-				struct CullOmniAABB {
-					PagedArray<Instance *> *result;
-					uint32_t caster_mask;
-					_FORCE_INLINE_ bool operator()(void *p_data) {
-						Instance *inst = (Instance *)p_data;
-						if (!inst->visible || !((1 << inst->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !(inst->layer_mask & caster_mask)) {
-							return false;
-						}
-						if (!static_cast<InstanceGeometryData *>(inst->base_data)->can_cast_shadows) {
-							return false;
-						}
+				if (p_precull_candidates != nullptr) {
+					const uint32_t pre_count = p_precull_candidates->size();
+					Instance *const *pre_ptr = p_precull_candidates->ptr();
+					for (uint32_t j = 0; j < pre_count; j++) {
+						Instance *inst = pre_ptr[j];
 						if ((inst->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(inst->base)) {
+							continue;
+						}
+						instance_shadow_cull_result.push_back(inst);
+					}
+				} else {
+					const AABB light_aabb(light_transform.origin - Vector3(radius, radius, radius), Vector3(radius, radius, radius) * 2.0f);
+
+					struct CullOmniAABB {
+						PagedArray<Instance *> *result;
+						uint32_t caster_mask;
+						_FORCE_INLINE_ bool operator()(void *p_data) {
+							Instance *inst = (Instance *)p_data;
+							if (!inst->visible || !((1 << inst->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !(inst->layer_mask & caster_mask)) {
+								return false;
+							}
+							if (!static_cast<InstanceGeometryData *>(inst->base_data)->can_cast_shadows) {
+								return false;
+							}
+							if ((inst->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(inst->base)) {
+								return false;
+							}
+							result->push_back(inst);
 							return false;
 						}
-						result->push_back(inst);
-						return false;
-					}
-				};
+					};
 
-				CullOmniAABB cull_aabb;
-				cull_aabb.result = &instance_shadow_cull_result;
-				cull_aabb.caster_mask = caster_mask;
-				p_scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(light_aabb, cull_aabb);
+					CullOmniAABB cull_aabb;
+					cull_aabb.result = &instance_shadow_cull_result;
+					cull_aabb.caster_mask = caster_mask;
+					p_scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(light_aabb, cull_aabb);
+				}
 
 				if (!light->is_shadow_update_full()) {
 					light_culler->cull_regular_light(instance_shadow_cull_result);
@@ -2587,18 +2626,29 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					Transform3D().looking_at(Vector3(0, 0, -1), Vector3(0, -1, 0)).basis,
 				};
 
-				thread_local LocalVector<InstanceBounds> candidate_bounds;
 				thread_local LocalVector<RenderGeometryInstance *> candidate_geoms;
-				candidate_bounds.resize(candidate_count);
 				candidate_geoms.resize(candidate_count);
 				for (uint32_t j = 0; j < candidate_count; j++) {
 					Instance *inst = instance_shadow_cull_result[j];
-					candidate_bounds[j] = InstanceBounds(inst->transformed_aabb);
 					candidate_geoms[j] = static_cast<InstanceGeometryData *>(inst->base_data)->geometry_instance;
 				}
 
-				const InstanceBounds *bounds_ptr = candidate_bounds.ptr();
 				RenderGeometryInstance *const *geoms_ptr = candidate_geoms.ptr();
+
+				thread_local LocalVector<Vector3> local_min;
+				thread_local LocalVector<Vector3> local_max;
+				if (candidate_count > 0) {
+					local_min.resize(candidate_count);
+					local_max.resize(candidate_count);
+					const Transform3D inv_light = light_transform.affine_inverse();
+					for (uint32_t j = 0; j < candidate_count; j++) {
+						const AABB local_aabb = inv_light.xform(instance_shadow_cull_result[j]->transformed_aabb);
+						local_min[j] = local_aabb.position;
+						local_max[j] = local_aabb.position + local_aabb.size;
+					}
+				}
+				const Vector3 *lmin = local_min.ptr();
+				const Vector3 *lmax = local_max.ptr();
 
 				for (int i = 0; i < 6; i++) {
 					RENDER_TIMESTAMP("Cull OmniLight3D Shadow Cube, Side " + itos(i));
@@ -2607,9 +2657,37 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
 					if (candidate_count > 0) {
-						Frustum side_frustum(cm.get_projection_planes(xform));
 						for (uint32_t j = 0; j < candidate_count; j++) {
-							if (bounds_ptr[j].in_frustum(side_frustum)) {
+							const Vector3 &mn = lmin[j];
+							const Vector3 &mx = lmax[j];
+							bool hit = false;
+							switch (i) {
+								case 0: { // +X
+									const real_t d = MIN(mx.x, radius);
+									hit = (d >= z_near && mn.x <= radius && mx.y >= -d && mn.y <= d && mx.z >= -d && mn.z <= d);
+								} break;
+								case 1: { // -X
+									const real_t d = MIN(-mn.x, radius);
+									hit = (d >= z_near && -mx.x <= radius && mx.y >= -d && mn.y <= d && mx.z >= -d && mn.z <= d);
+								} break;
+								case 2: { // -Y
+									const real_t d = MIN(-mn.y, radius);
+									hit = (d >= z_near && -mx.y <= radius && mx.x >= -d && mn.x <= d && mx.z >= -d && mn.z <= d);
+								} break;
+								case 3: { // +Y
+									const real_t d = MIN(mx.y, radius);
+									hit = (d >= z_near && mn.y <= radius && mx.x >= -d && mn.x <= d && mx.z >= -d && mn.z <= d);
+								} break;
+								case 4: { // +Z
+									const real_t d = MIN(mx.z, radius);
+									hit = (d >= z_near && mn.z <= radius && mx.x >= -d && mn.x <= d && mx.y >= -d && mn.y <= d);
+								} break;
+								case 5: { // -Z
+									const real_t d = MIN(-mn.z, radius);
+									hit = (d >= z_near && -mx.z <= radius && mx.x >= -d && mn.x <= d && mx.y >= -d && mn.y <= d);
+								} break;
+							}
+							if (hit) {
 								shadow_data.instances.push_back(geoms_ptr[j]);
 							}
 						}
@@ -2629,32 +2707,40 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 				return true;
 			}
 
-			real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
-			real_t angle = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
-			real_t z_near = MIN(0.025f, radius);
+			const real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
+			const real_t angle = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
+			const real_t z_near = MIN(0.025f, radius);
+			const uint32_t caster_mask = p_visible_layers & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base);
 
 			Projection cm;
 			cm.set_perspective(angle * 2.0, 1.0, z_near, radius);
 
-			Vector<Plane> planes = cm.get_projection_planes(light_transform);
-
+			const AABB spot_aabb(light_transform.origin - Vector3(radius, radius, radius), Vector3(radius, radius, radius) * 2.0f);
 			instance_shadow_cull_result.clear();
 
-			Vector<Vector3> points = Geometry3D::compute_convex_mesh_points(&planes[0], planes.size());
-
-			struct CullConvex {
+			struct CullSpotAABB {
 				PagedArray<Instance *> *result;
+				uint32_t caster_mask;
 				_FORCE_INLINE_ bool operator()(void *p_data) {
-					Instance *p_instance = (Instance *)p_data;
-					result->push_back(p_instance);
+					Instance *inst = (Instance *)p_data;
+					if (!inst->visible || !((1 << inst->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !(inst->layer_mask & caster_mask)) {
+						return false;
+					}
+					if (!static_cast<InstanceGeometryData *>(inst->base_data)->can_cast_shadows) {
+						return false;
+					}
+					if ((inst->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(inst->base)) {
+						return false;
+					}
+					result->push_back(inst);
 					return false;
 				}
 			};
 
-			CullConvex cull_convex;
-			cull_convex.result = &instance_shadow_cull_result;
-
-			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
+			CullSpotAABB cull_spot;
+			cull_spot.result = &instance_shadow_cull_result;
+			cull_spot.caster_mask = caster_mask;
+			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(spot_aabb, cull_spot);
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
@@ -2662,24 +2748,25 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 				light_culler->cull_regular_light(instance_shadow_cull_result);
 			}
 
-			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
-				Instance *instance = instance_shadow_cull_result[j];
-				const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
-					continue;
-				} else {
-					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
+			const uint32_t candidate_count = instance_shadow_cull_result.size();
+			if (candidate_count > 0) {
+				Frustum spot_frustum(cm.get_projection_planes(light_transform));
+				for (uint32_t j = 0; j < candidate_count; j++) {
+					Instance *inst = instance_shadow_cull_result[j];
+					if (!InstanceBounds(inst->transformed_aabb).in_frustum(spot_frustum)) {
+						continue;
+					}
+					InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(inst->base_data);
+					if (geom->material_is_animated) {
 						animated_material_found = true;
 					}
-
-					if (instance->mesh_instance.is_valid()) {
-						RSG::mesh_storage->mesh_instance_check_for_update(instance->mesh_instance);
+					if (inst->mesh_instance.is_valid()) {
+						RSG::mesh_storage->mesh_instance_check_for_update(inst->mesh_instance);
 					}
+					shadow_data.instances.push_back(geom->geometry_instance);
 				}
-				shadow_data.instances.push_back(static_cast<InstanceGeometryData *>(instance->base_data)->geometry_instance);
+				RSG::mesh_storage->update_mesh_instances();
 			}
-
-			RSG::mesh_storage->update_mesh_instances();
 
 			RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, light_transform, radius, 0, 0, 0);
 			shadow_data.light = light->instance;
@@ -3596,151 +3683,156 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		}
 
 		// Positional Shadows
-		for (uint32_t i = 0; i < (uint32_t)scene_cull_result.lights.size(); i++) {
-			Instance *ins = scene_cull_result.lights[i];
+		if (p_shadow_atlas.is_valid()) {
+			struct PendingPositionalShadow {
+				Instance *instance = nullptr;
+				uint32_t light_idx = 0;
+				int32_t precull_idx = -1;
+			};
 
-			if (!p_shadow_atlas.is_valid()) {
-				continue;
-			}
+			thread_local LocalVector<PendingPositionalShadow> pending_shadows;
+			thread_local LocalVector<OmniShadowPreCullItem> omni_precull_items;
+			pending_shadows.clear();
+			omni_precull_items.clear();
 
-			InstanceLightData *light = static_cast<InstanceLightData *>(ins->base_data);
+			const bool can_render_cube = RSG::light_storage->light_instances_can_render_shadow_cube();
+			const Transform3D cam_xf = p_camera_data->main_transform;
+			const float zn = p_camera_data->main_projection.get_z_near();
+			const Plane near_plane(-cam_xf.basis.get_column(2), cam_xf.origin + cam_xf.basis.get_column(2) * -zn);
+			const Vector2 vp_half_extents = p_camera_data->main_projection.get_viewport_half_extents();
+			const uint32_t frames_drawn = Engine::get_singleton()->get_frames_drawn();
 
-			if (!RSG::light_storage->light_instance_is_shadow_visible_at_position(light->instance, camera_position)) {
-				continue;
-			}
+			for (uint32_t i = 0; i < (uint32_t)scene_cull_result.lights.size(); i++) {
+				Instance *ins = scene_cull_result.lights[i];
+				InstanceLightData *light = static_cast<InstanceLightData *>(ins->base_data);
 
-			float coverage = 0.f;
+				if (!RSG::light_storage->light_instance_is_shadow_visible_at_position(light->instance, camera_position)) {
+					continue;
+				}
 
-			{ //compute coverage
+				float coverage = 0.f;
+				const RSE::LightType light_type = RSG::light_storage->light_get_type(ins->base);
 
-				Transform3D cam_xf = p_camera_data->main_transform;
-				float zn = p_camera_data->main_projection.get_z_near();
-				Plane p(-cam_xf.basis.get_column(2), cam_xf.origin + cam_xf.basis.get_column(2) * -zn); //camera near plane
-
-				// near plane half width and height
-				Vector2 vp_half_extents = p_camera_data->main_projection.get_viewport_half_extents();
-
-				switch (RSG::light_storage->light_get_type(ins->base)) {
+				switch (light_type) {
 					case RSE::LIGHT_OMNI: {
 						float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE);
-
-						//get two points parallel to near plane
 						Vector3 points[2] = {
 							ins->transform.origin,
 							ins->transform.origin + cam_xf.basis.get_column(0) * radius
 						};
-
 						if (!p_camera_data->is_orthogonal) {
-							//if using perspetive, map them to near plane
 							for (int j = 0; j < 2; j++) {
-								if (p.distance_to(points[j]) < 0) {
-									points[j].z = -zn; //small hack to keep size constant when hitting the screen
+								if (near_plane.distance_to(points[j]) < 0) {
+									points[j].z = -zn;
 								}
-
-								p.intersects_segment(cam_xf.origin, points[j], &points[j]); //map to plane
+								near_plane.intersects_segment(cam_xf.origin, points[j], &points[j]);
 							}
 						}
-
-						float screen_diameter = points[0].distance_to(points[1]) * 2;
-						coverage = screen_diameter / (vp_half_extents.x + vp_half_extents.y);
+						coverage = (points[0].distance_to(points[1]) * 2.0f) / (vp_half_extents.x + vp_half_extents.y);
 					} break;
 					case RSE::LIGHT_SPOT: {
 						float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE);
 						float angle = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
-
 						float w = radius * Math::sin(Math::deg_to_rad(angle));
 						float d = radius * Math::cos(Math::deg_to_rad(angle));
-
 						Vector3 base = ins->transform.origin - ins->transform.basis.get_column(2).normalized() * d;
-
 						Vector3 points[2] = {
 							base,
 							base + cam_xf.basis.get_column(0) * w
 						};
-
 						if (!p_camera_data->is_orthogonal) {
-							//if using perspetive, map them to near plane
 							for (int j = 0; j < 2; j++) {
-								if (p.distance_to(points[j]) < 0) {
-									points[j].z = -zn; //small hack to keep size constant when hitting the screen
+								if (near_plane.distance_to(points[j]) < 0) {
+									points[j].z = -zn;
 								}
-
-								p.intersects_segment(cam_xf.origin, points[j], &points[j]); //map to plane
+								near_plane.intersects_segment(cam_xf.origin, points[j], &points[j]);
 							}
 						}
-
-						float screen_diameter = points[0].distance_to(points[1]) * 2;
-						coverage = screen_diameter / (vp_half_extents.x + vp_half_extents.y);
-
+						coverage = (points[0].distance_to(points[1]) * 2.0f) / (vp_half_extents.x + vp_half_extents.y);
 					} break;
 					case RSE::LIGHT_AREA: {
 						float diagonal = RSG::light_storage->light_area_get_size(ins->base).length();
 						float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE) + diagonal;
-
-						//get two points parallel to near plane
 						Vector3 points[2] = {
 							ins->transform.origin,
 							ins->transform.origin + cam_xf.basis.get_column(0) * radius
 						};
-
 						if (!p_camera_data->is_orthogonal) {
-							//if using perspetive, map them to near plane
 							for (int j = 0; j < 2; j++) {
-								if (p.distance_to(points[j]) < 0) {
-									points[j].z = -zn; //small hack to keep size constant when hitting the screen
+								if (near_plane.distance_to(points[j]) < 0) {
+									points[j].z = -zn;
 								}
-
-								p.intersects_segment(cam_xf.origin, points[j], &points[j]); //map to plane
+								near_plane.intersects_segment(cam_xf.origin, points[j], &points[j]);
 							}
 						}
-
-						float screen_diameter = points[0].distance_to(points[1]) * 2;
-						coverage = screen_diameter / (vp_half_extents.x + vp_half_extents.y);
+						coverage = (points[0].distance_to(points[1]) * 2.0f) / (vp_half_extents.x + vp_half_extents.y);
 					} break;
 					default: {
 						ERR_PRINT("Invalid Light Type");
 					}
 				}
+
+				light->detect_light_intersects_multiple_cameras(frames_drawn);
+
+				if (light->is_shadow_dirty()) {
+					bool allow_redraw = light_culler->prepare_regular_light(*ins);
+					DEV_CHECK_ONCE(light_type != RSE::LIGHT_DIRECTIONAL);
+					if (allow_redraw) {
+						light->last_version++;
+						light->decrement_shadow_dirty();
+					}
+				}
+
+				bool redraw = RSG::light_storage->shadow_atlas_update_light(p_shadow_atlas, light->instance, coverage, light->last_version);
+				if (!redraw) {
+					continue;
+				}
+
+				PendingPositionalShadow entry;
+				entry.instance = ins;
+				entry.light_idx = i;
+				if (light_type == RSE::LIGHT_OMNI && can_render_cube && RSG::light_storage->light_omni_get_shadow_mode(ins->base) == RSE::LIGHT_OMNI_SHADOW_CUBE) {
+					const real_t radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE);
+					const uint32_t caster_mask = p_visible_layers & RSG::light_storage->light_get_shadow_caster_mask(ins->base);
+					OmniShadowPreCullItem item;
+					item.instance = ins;
+					item.light_aabb = AABB(ins->transform.origin - Vector3(radius, radius, radius), Vector3(radius, radius, radius) * 2.0f);
+					item.caster_mask = caster_mask;
+					entry.precull_idx = (int32_t)omni_precull_items.size();
+					omni_precull_items.push_back(item);
+				}
+				pending_shadows.push_back(entry);
 			}
 
-			// We can detect whether multiple cameras are hitting this light, whether or not the shadow is dirty,
-			// so that we can turn off tighter caster culling.
-			light->detect_light_intersects_multiple_cameras(Engine::get_singleton()->get_frames_drawn());
-
-			if (light->is_shadow_dirty()) {
-				// Dirty shadows have no need to be drawn if
-				// the light volume doesn't intersect the camera frustum.
-
-				// Returns false if the entire light can be culled.
-				bool allow_redraw = light_culler->prepare_regular_light(*ins);
-
-				// Directional lights aren't handled here, _light_instance_update_shadow is called from elsewhere.
-				// Checking for this in case this changes, as this is assumed.
-				DEV_CHECK_ONCE(RSG::light_storage->light_get_type(ins->base) != RSE::LIGHT_DIRECTIONAL);
-
-				// Tighter caster culling to the camera frustum should work correctly with multiple viewports + cameras.
-				// The first camera will cull tightly, but if the light is present on more than 1 camera, the second will
-				// do a full render, and mark the light as non-dirty.
-				// There is however a cost to tighter shadow culling in this situation (2 shadow updates in 1 frame),
-				// so we should detect this and switch off tighter caster culling automatically.
-				// This is done in the logic for `decrement_shadow_dirty()`.
-				if (allow_redraw) {
-					light->last_version++;
-					light->decrement_shadow_dirty();
-				}
+			const uint32_t precull_count = omni_precull_items.size();
+			if (precull_count >= 4) {
+				OmniShadowPreCullTask precull_task;
+				precull_task.scenario = scenario;
+				precull_task.items = omni_precull_items.ptr();
+				WorkerThreadPool::GroupID group_id = WorkerThreadPool::get_singleton()->add_template_group_task(
+						this,
+						&RendererSceneCull::_omni_shadow_precull_task,
+						&precull_task,
+						precull_count,
+						-1,
+						true,
+						SNAME("OmniShadowPreCullAABB"));
+				WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_id);
 			}
 
-			bool redraw = RSG::light_storage->shadow_atlas_update_light(p_shadow_atlas, light->instance, coverage, light->last_version);
-
-			if (redraw && max_shadows_used < MAX_UPDATE_SHADOWS) {
-				//must redraw!
-				RENDER_TIMESTAMP("> Render Light3D " + itos(i));
-				if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers)) {
-					light->make_shadow_dirty();
-				}
-				RENDER_TIMESTAMP("< Render Light3D " + itos(i));
-			} else {
-				if (redraw) {
+			const bool use_precull = (precull_count >= 4);
+			for (uint32_t p = 0; p < pending_shadows.size(); p++) {
+				const PendingPositionalShadow &entry = pending_shadows[p];
+				Instance *ins = entry.instance;
+				InstanceLightData *light = static_cast<InstanceLightData *>(ins->base_data);
+				if (max_shadows_used < MAX_UPDATE_SHADOWS) {
+					const LocalVector<Instance *> *pre_list = (use_precull && entry.precull_idx >= 0) ? &omni_precull_items[entry.precull_idx].candidates : nullptr;
+					RENDER_TIMESTAMP("> Render Light3D " + itos(entry.light_idx));
+					if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers, pre_list)) {
+						light->make_shadow_dirty();
+					}
+					RENDER_TIMESTAMP("< Render Light3D " + itos(entry.light_idx));
+				} else {
 					light->make_shadow_dirty();
 				}
 			}
