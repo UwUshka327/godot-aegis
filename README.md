@@ -1,76 +1,58 @@
-# Godot Engine
+# Aegis Engine
 
 <p align="center">
-  <a href="https://godotengine.org">
-    <img src="misc/logo/logo_outlined.svg" width="400" alt="Godot Engine logo">
-  </a>
+  <img src="misc/logo/aegis_shield.svg" width="148" alt="Aegis Engine">
 </p>
 
-## 2D and 3D cross-platform game engine
+<p align="center">
+  <strong>Experimental performance-focused fork of Godot Engine (4.9.dev) exploring AI-assisted C++ optimizations.</strong>
+</p>
 
-**[Godot Engine](https://godotengine.org) is a feature-packed, cross-platform
-game engine to create 2D and 3D games from a unified interface.** It provides a
-comprehensive set of [common tools](https://godotengine.org/features), so that
-users can focus on making games without having to reinvent the wheel. Games can
-be exported with one click to a number of platforms, including the major desktop
-platforms (Linux, macOS, Windows), mobile platforms (Android, iOS), as well as
-Web-based platforms and [consoles](https://godotengine.org/consoles).
+<p align="center">
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#key-optimizations">Optimizations</a> ·
+  <a href="#building-on-windows">Build</a> ·
+  <a href="LICENSE.txt">MIT License</a>
+</p>
 
-## Free, open source and community-driven
+---
 
-Godot is completely free and open source under the very permissive [MIT license](https://godotengine.org/license).
-No strings attached, no royalties, nothing. The users' games are theirs, down
-to the last line of engine code. Godot's development is fully independent and
-community-driven, empowering users to help shape their engine to match their
-expectations. It is supported by the [Godot Foundation](https://godot.foundation/)
-not-for-profit.
+## About Aegis
 
-Before being open sourced in [February 2014](https://github.com/godotengine/godot/commit/0b806ee0fc9097fa7bda7ac0109191c9c5e0a1ac),
-Godot had been developed by [Juan Linietsky](https://github.com/reduz) and
-[Ariel Manzur](https://github.com/punto-) for several years as an in-house
-engine, used to publish several work-for-hire titles.
+**Aegis Engine** (`godot-aegis`) is a fork of [Godot Engine](https://godotengine.org) focused on measurable CPU and rendering performance wins using AI-assisted C++ profiling, cache-friendly data layouts, and reduced per-frame overhead—while keeping full project and scene compatibility with upstream Godot.
 
-![Screenshot of a 3D scene in the Godot Engine editor](https://raw.githubusercontent.com/godotengine/godot-design/master/screenshots/editor_tps_demo_1920x1080.jpg)
+## Benchmarks
 
-## Getting the engine
+Stress test scene (`Forward+`, Vulkan 1.4.341, `AMD FX-4330 Quad-Core`, `NVIDIA GeForce GTX 1660 SUPER`, 5 passes with 5% trimmed mean and median):
+* `15,000` static `MeshInstance3D` nodes sharing a `BoxMesh`
+* `60` shadow-casting `OmniLight3D` nodes (`omni_range = 25.0`)
+* `80` `GPUParticles3D` nodes (`amount = 16`)
+* Fixed-step `360°` camera rotation with VSync disabled (base commit `656c88bb4`)
 
-### Binary downloads
+| Metric | Upstream Godot (`median x5`) | Aegis Engine (`median x5`) | Delta |
+| :--- | :---: | :---: | :---: |
+| **Frame Time (trimmed)** | `11.671 ms` | `9.365 ms` | **`-2.306 ms` (`-19.8%`)** |
+| **Average FPS** | `85.7 FPS` | `106.8 FPS` | **`+21.1 FPS` (`+24.6%`)** |
+| **1% Low FPS** | `68.8 FPS` | `88.1 FPS` | **`+19.3 FPS` (`+28.1%`)** |
+| **Render CPU (`rCPU`)** | `9.03 ms` | `6.74 ms` | **`-2.29 ms` (`-25.4%`)** |
+| **Render GPU (`rGPU`)** | `1.74 ms` | `1.75 ms` | `+0.01 ms` |
+| **Draw Calls / Objects** | `331` / `7608` | `337` / `7593` | Same scene |
 
-Official binaries for the Godot editor and the export templates can be found
-[on the Godot website](https://godotengine.org/download).
+## Key Optimizations
 
-### Compiling from source
+* **OmniLight shadow culling (`servers/rendering/renderer_scene_cull.cpp`)** — replaces 6 per-face `DynamicBVH::convex_query` traversals and `Geometry3D::compute_convex_mesh_points` allocations with a single `aabb_query` per light, precomputed cube-face bases, flat `thread_local` candidate buffers, and skipping frustum construction when a face has zero candidates (with the same single-query pattern applied to dual-paraboloid mode).
+* **Forward+ render lists & shadow passes (`servers/rendering/renderer_rd/forward_clustered/`)** — caches compressed surface AABB, UV scale, LOD flag, and vertex count inside `GeometryInstanceSurfaceDataCache`; writes instance data directly to mapped GPU memory linearly (avoiding write-combined contention); adds LSD radix sort skipping constant key bytes; pre-reserves render list capacity; hoists `shadow_atlas_update` out of the per-face loop and defers cubemap atlas rect math until finalization (`p_pass == 5`).
+* **Storage & cluster builder cleanup (`mesh_storage.h`, `light_storage.cpp`, `cluster_builder_rd.cpp`, `renderer_scene_render_rd.cpp`)** — hoists division out of `mesh_surface_get_lod`, uses squared-distance rejection before `Math::sqrt` in light updates, and skips redundant vertex/index array rebinds for consecutive lights sharing the same cluster volume shape.
 
-[See the official docs](https://docs.godotengine.org/en/latest/engine_details/development/compiling)
-for compilation instructions for every supported platform.
+## Building on Windows
 
-## Community and contributing
+1. Install **Visual Studio** with the *Desktop development with C++* workload and **Python 3**.
+2. Run `build_aegis.bat` from the repository root (auto-detects `vswhere.exe` / `vcvars64.bat`, installs `scons` and `zstandard` if missing, and builds the editor with `optimize=speed`, `d3d12=no`, `accesskit=no`, and `.scons_cache`).
+   * Optional flags: `build_aegis.bat lto`, `build_aegis.bat clean`, `build_aegis.bat noprompt`.
+3. Launch the compiled editor with `run_aegis.bat`.
 
-Godot is not only an engine but an ever-growing community of users and engine
-developers. The main community channels are listed [on the homepage](https://godotengine.org/community).
+For other platforms, see the [official Godot compilation docs](https://godotengine.org).
 
-The best way to get in touch with the core engine developers is to join the
-[Godot Contributors Chat](https://chat.godotengine.org).
+## Upstream & License
 
-To get started contributing to the project, see the [contributing guide](CONTRIBUTING.md).
-This document also includes guidelines for reporting bugs.
-
-## Documentation and demos
-
-The official documentation is hosted on [Read the Docs](https://docs.godotengine.org).
-It is maintained by the Godot community in its own [GitHub repository](https://github.com/godotengine/godot-docs).
-
-The [class reference](https://docs.godotengine.org/en/latest/classes/)
-is also accessible from the Godot editor.
-
-We also maintain official demos in their own [GitHub repository](https://github.com/godotengine/godot-demo-projects)
-as well as the [Asset Store](https://store.godotengine.org/).
-
-There are also a number of other
-[learning resources](https://docs.godotengine.org/en/latest/community/tutorials.html)
-provided by the community, such as text and video tutorials, demos, etc.
-Consult the [community channels](https://godotengine.org/community)
-for more information.
-
-[![Code Triagers Badge](https://www.codetriage.com/godotengine/godot/badges/users.svg)](https://www.codetriage.com/godotengine/godot)
-[![Translate on Weblate](https://hosted.weblate.org/widgets/godot-engine/-/godot/svg-badge.svg)](https://hosted.weblate.org/engage/godot-engine/?utm_source=widget)
+Aegis Engine is derived from [Godot Engine](https://godotengine.org) (originally developed by [Juan Linietsky](https://github.com), [Ariel Manzur](https://github.com), and contributors, supported by the [Godot Foundation](https://godot.foundation)) and is distributed under the permissive [MIT license](LICENSE.txt).
