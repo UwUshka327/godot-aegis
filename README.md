@@ -10,10 +10,13 @@
 
 <p align="center">
   <a href="#benchmarks">Benchmarks</a> ·
-  <a href="#key-optimizations">Optimizations</a> ·
+  <a href="#how-testing-works">Testing</a> ·
   <a href="#building-on-windows">Build</a> ·
+  <a href="#optimizations">Optimizations</a> ·
+  <a href="#tools">Tools</a> ·
   <a href="LICENSE.txt">MIT License</a>
 </p>
+  
 
 ---
 
@@ -23,36 +26,72 @@
 
 ## Benchmarks
 
-Stress test scene (`Forward+`, Vulkan 1.4.341, `AMD FX-4330 Quad-Core`, `NVIDIA GeForce GTX 1660 SUPER`, 5 passes with 5% trimmed mean and median):
-* `15,000` static `MeshInstance3D` nodes sharing a `BoxMesh`
-* `60` shadow-casting `OmniLight3D` nodes (`omni_range = 25.0`)
-* `80` `GPUParticles3D` nodes (`amount = 16`)
-* Fixed-step `360°` camera rotation with VSync disabled (base commit `656c88bb4`)
+All numbers below come from `tools/aegis_bench_suite.gd` running on the same machine and settings (`Forward+`, `debugger` mode, `VSync` disabled, `max_positional_lights = 0`, `NVIDIA GeForce GTX 1660 SUPER`, Vulkan 1.4.341), comparing base Godot (`656c88bb4`) against Aegis Engine (`c3f6b5ae5`).
 
-| Metric | Upstream Godot (`median x5`) | Aegis Engine (`median x5`) | Delta |
-| :--- | :---: | :---: | :---: |
-| **Frame Time (trimmed)** | `11.671 ms` | `9.365 ms` | **`-2.306 ms` (`-19.8%`)** |
-| **Average FPS** | `85.7 FPS` | `106.8 FPS` | **`+21.1 FPS` (`+24.6%`)** |
-| **1% Low FPS** | `68.8 FPS` | `88.1 FPS` | **`+19.3 FPS` (`+28.1%`)** |
-| **Render CPU (`rCPU`)** | `9.03 ms` | `6.74 ms` | **`-2.29 ms` (`-25.4%`)** |
-| **Render GPU (`rGPU`)** | `1.74 ms` | `1.75 ms` | `+0.01 ms` |
-| **Draw Calls / Objects** | `331` / `7608` | `337` / `7593` | Same scene |
+> [!TIP]
+> **Key highlights:** `spot_heavy` frame time reduced by **68.64%** (53.7 → **171.4 FPS**), and `dynamic_lights` by **43.89%** (56.4 → **100.5 FPS**).
 
-## Key Optimizations
+| Test | Vanilla `656c88bb4` | Aegis `c3f6b5ae5` | Delta (`mean`) | `1% low` (FPS) | `rCPU` (ms) | `rGPU` (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `static_shadows` | 1.42 ms (705.7 FPS) | **1.33 ms** (750.5 FPS) | -5.97% | 647.2 → 678.4 | 0.96 → 0.94 | 0.39 → 0.39 |
+| `dynamic_lights` | 17.73 ms (56.4 FPS) | **9.95 ms** (100.5 FPS) | **-43.89%** | 49.3 → **85.8** | 9.85 → **6.00** | 3.94 → **2.07** |
+| `spot_heavy` | 18.61 ms (53.7 FPS) | **5.84 ms** (171.4 FPS) | **-68.64%** | 45.4 → **144.8** | 8.62 → **4.77** | 2.06 → **0.94** |
+| `alpha_overdraw` | 2.26 ms (442.8 FPS) | 2.24 ms (445.6 FPS) | -0.63% | 415.9 → 420.0 | 0.25 → 0.25 | 1.68 → 1.66 |
+| `physics_3d` | 0.83 ms (1199.9 FPS) | 0.86 ms (1168.1 FPS) | +2.72% | 720.0 → 720.0 | 0.30 → 0.27 | 0.10 → 0.10 |
+| `gdscript_hot_loop` | 2.10 ms (476.6 FPS) | 2.00 ms (499.4 FPS) | -4.58% | 432.0 → 480.0 | 0.16 → 0.17 | 0.06 → 0.06 |
+| `scene_tree_spawn` | 2.10 ms (476.7 FPS) | 2.15 ms (465.6 FPS) | +2.39% | 406.3 → 407.4 | 0.17 → 0.18 | 0.09 → 0.09 |
 
-* **OmniLight shadow culling (`servers/rendering/renderer_scene_cull.cpp`)** — replaces 6 per-face `DynamicBVH::convex_query` traversals and `Geometry3D::compute_convex_mesh_points` allocations with a single `aabb_query` per light, precomputed cube-face bases, flat `thread_local` candidate buffers, and skipping frustum construction when a face has zero candidates (with the same single-query pattern applied to dual-paraboloid mode).
-* **Forward+ render lists & shadow passes (`servers/rendering/renderer_rd/forward_clustered/`)** — caches compressed surface AABB, UV scale, LOD flag, and vertex count inside `GeometryInstanceSurfaceDataCache`; writes instance data directly to mapped GPU memory linearly (avoiding write-combined contention); adds LSD radix sort skipping constant key bytes; pre-reserves render list capacity; hoists `shadow_atlas_update` out of the per-face loop and defers cubemap atlas rect math until finalization (`p_pass == 5`).
-* **Storage & cluster builder cleanup (`mesh_storage.h`, `light_storage.cpp`, `cluster_builder_rd.cpp`, `renderer_scene_render_rd.cpp`)** — hoists division out of `mesh_surface_get_lod`, uses squared-distance rejection before `Math::sqrt` in light updates, and skips redundant vertex/index array rebinds for consecutive lights sharing the same cluster volume shape.
+<details>
+<summary><b>Draw calls & objects count (Vanilla → Aegis)</b></summary>
+
+| Test | `draws` | `objs` |
+| :--- | :---: | :---: |
+| `static_shadows` | 1.6 → 1.6 | 1854.5 → 1854.2 |
+| `dynamic_lights` | 156.1 → **144.1** | 7446.3 → **6847.1** |
+| `spot_heavy` | 53.9 → **46.7** | 9220.2 → **5559.9** |
+| `alpha_overdraw` | 48.0 → 48.0 | 48.0 → 48.0 |
+| `physics_3d` | 1.0 → 1.0 | 320.0 → 320.0 |
+| `gdscript_hot_loop` | 0.0 → 0.0 | 0.0 → 0.0 |
+| `scene_tree_spawn` | 0.0 → 0.0 | 0.0 → 0.0 |
+
+</details>
+
+
+## How Testing Works
+
+1. Attach `tools/aegis_bench_suite.gd` to a root `Node3D` in a blank test scene and run it with `VSync` disabled and the Visual Profiler closed.
+2. The suite executes 7 deterministic scenarios back-to-back (`static_shadows`, `dynamic_lights`, `spot_heavy`, `alpha_overdraw`, `physics_3d`, `gdscript_hot_loop`, and `scene_tree_spawn`). Every animated light, mesh, and camera angle is driven strictly by the frame index rather than `delta` so trajectories match across different frame rates.
+3. Each scenario runs `120` warmup frames followed by `5` passes of `240` measured frames. Render thread timings (`rCPU`, `rGPU`) are sampled every `30` frames instead of every frame to avoid forcing per-frame `RenderingServer` thread synchronization.
+4. After each test, the script computes the arithmetic mean frame time, `1% low` FPS, average `rCPU` / `rGPU`, and `physics_query_ms`, appends the row to `user://aegis_bench_suite.csv`, and compares it strictly against prior rows matching the same `test_id`, `renderer`, and run `mode` (`debugger` vs `clean`).
+5. Shadow-bound changes are verified visually using `tools/spot_shadow_check.gd` to ensure casters remain shadowed all the way to the spotlight cone boundary. Changes that fail to improve frame time or regress `1% low` FPS are reverted.
+
+## Optimizations
+
+- **Analytical local-space cubemap culling (`servers/rendering/renderer_scene_cull.cpp`)**: replaces per-face `Frustum(cm.get_projection_planes(xform))` construction for `OmniLight3D` shadow cubes with a single inverse-light transform per candidate followed by 6 axis-aligned depth-clamped checks.
+- **Parallel positional shadow pre-culling (`servers/rendering/renderer_scene_cull.h`, `.cpp`)**: dispatches read-only `DynamicBVH::aabb_query` passes across `WorkerThreadPool` for visible shadow-casting `OmniLight3D` and `SpotLight3D` nodes (`precull_count >= 4`), keeping `light_culler`, `RSG::*` updates, and shadow list assembly ordered on the main thread.
+- **Spotlight shadow query fast path (`servers/rendering/renderer_scene_cull.cpp`)**: replaces `convex_query` and `Geometry3D::compute_convex_mesh_points` allocations with bounded `aabb_query` candidate collection followed by `Frustum` testing.
+- **Skip redundant light-geometry pairing in Forward+ (`servers/rendering/renderer_scene_cull.h`, `.cpp`)**: checks pointer identity and `pair_mask` before `AABB::intersects`, and skips `INDEXER_GEOMETRY` re-pairing when moving standard lights without projectors or soft shadows in clustered renderers where per-mesh light lists are unused.
+- **Positional screen-space contact shadows (PR #126848)**: adds opt-in contact shadows for `OmniLight3D` and `SpotLight3D` via `rendering/lights_and_shadows/contact_shadow/max_positional_lights` (default `0`, clamped to `0..16`) with English and Russian documentation entries.
+
+## Tools
+
+Place these scripts in a `_aegis/` folder in the repository root:
+
+```text
+_aegis/
+├── aegis_bench_suite.gd   # 7-test automated benchmark suite with CSV history & diffs
+└── # Coming soon!
+```
 
 ## Building on Windows
 
 1. Install **Visual Studio** with the *Desktop development with C++* workload and **Python 3**.
-2. Run `build_aegis.bat` from the repository root (auto-detects `vswhere.exe` / `vcvars64.bat`, installs `scons` and `zstandard` if missing, and builds the editor with `optimize=speed`, `d3d12=no`, `accesskit=no`, and `.scons_cache`).
+2. Run `_aegis/build_aegis.bat` from the repository root (auto-detects `vswhere.exe` / `vcvars64.bat`, installs `scons` and `zstandard` if missing, and builds the editor with `optimize=speed`, `d3d12=no`, `accesskit=no`, and `.scons_cache`).
    * Optional flags: `build_aegis.bat lto`, `build_aegis.bat clean`, `build_aegis.bat noprompt`.
-3. Launch the compiled editor with `run_aegis.bat`.
+3. Launch the compiled editor with `_aegis/run_aegis.bat`.
 
 For other platforms, see the [official Godot compilation docs](https://godotengine.org).
 
 ## Upstream & License
 
-Aegis Engine is derived from [Godot Engine](https://godotengine.org) (originally developed by [Juan Linietsky](https://github.com), [Ariel Manzur](https://github.com), and contributors, supported by the [Godot Foundation](https://godot.foundation)) and is distributed under the permissive [MIT license](LICENSE.txt).
+Aegis Engine is derived from [Godot Engine](https://godotengine.org) (originally developed by [Juan Linietsky](https://github.com/reduz), [Ariel Manzur](https://github.com/punto-), and contributors, supported by the [Godot Foundation](https://godot.foundation)) and is distributed under the permissive [MIT license](LICENSE.txt).
