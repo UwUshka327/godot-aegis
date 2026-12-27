@@ -732,7 +732,9 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 
 	// now do implementation UBO
 
-	scene_state.ubo.cluster_shift = Math::get_shift_from_power_of_2(p_render_data->cluster_size);
+	const bool impl_ubo_needs_slot = (uniform_buffer_index >= scene_state.implementation_uniform_buffers.size());
+	if (!p_render_data->scene_data->shadow_pass || impl_ubo_needs_slot) {
+		scene_state.ubo.cluster_shift = Math::get_shift_from_power_of_2(p_render_data->cluster_size);
 	scene_state.ubo.max_cluster_element_count_div_32 = p_render_data->cluster_max_elements / 32;
 	{
 		uint32_t cluster_screen_width = Math::division_round_up((uint32_t)p_screen_size.width, p_render_data->cluster_size);
@@ -795,16 +797,21 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 	if (p_opaque_render_buffers && (!p_render_data->contact_shadows.is_empty() || !p_render_data->positional_contact_shadows.is_empty())) {
 		scene_state.ubo.ss_effects_flags |= SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS;
 	}
+	}
 
+	bool impl_ubo_created = false;
 	if (uniform_buffer_index >= scene_state.implementation_uniform_buffers.size()) {
 		uint32_t from = scene_state.implementation_uniform_buffers.size();
 		scene_state.implementation_uniform_buffers.resize(uniform_buffer_index + 1);
 		for (uint32_t i = from; i < scene_state.implementation_uniform_buffers.size(); i++) {
 			scene_state.implementation_uniform_buffers[i] = RD::get_singleton()->uniform_buffer_create(sizeof(SceneState::UBO));
 		}
+		impl_ubo_created = true;
 	}
 
-	RD::get_singleton()->buffer_update(scene_state.implementation_uniform_buffers[uniform_buffer_index], 0, sizeof(SceneState::UBO), &scene_state.ubo);
+	if (impl_ubo_created || !p_render_data->scene_data->shadow_pass) {
+		RD::get_singleton()->buffer_update(scene_state.implementation_uniform_buffers[uniform_buffer_index], 0, sizeof(SceneState::UBO), &scene_state.ubo);
+	}
 
 	return uniform_buffer_index;
 }
@@ -968,9 +975,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	float z_max = p_render_data->scene_data->cam_projection.get_z_far() - p_render_data->scene_data->cam_projection.get_z_near();
 
 	RenderList *rl = &render_list[p_render_list];
-	_update_dirty_geometry_instances();
 
 	if (!p_append) {
+		_update_dirty_geometry_instances();
 		rl->clear();
 		if (p_render_list == RENDER_LIST_OPAQUE) {
 			// Opaque fills motion and alpha lists.
