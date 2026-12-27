@@ -1138,10 +1138,12 @@ public:
 		uint32_t caster_mask = 0;
 		bool has_spot_frustum = false;
 		bool has_omni_cube = false;
+		bool has_omni_dp = false;
 		real_t omni_radius = 0.0f;
 		real_t omni_z_near = 0.0f;
 		Transform3D omni_inv_transform;
 		Frustum spot_frustum;
+		Frustum omni_dp_frustums[2];
 		LocalVector<Instance *> candidates;
 		LocalVector<Instance *> omni_face_candidates[6];
 	};
