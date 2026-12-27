@@ -29,26 +29,26 @@
 All numbers below come from `_aegis/aegis_bench_suite.gd` running on the same machine and settings (`Forward+`, `debugger` mode, `VSync` disabled, `max_positional_lights = 0`, `NVIDIA GeForce GTX 1660 SUPER`, Vulkan 1.4.341), comparing base Godot (`656c88bb4`) against Aegis Engine (`c3f6b5ae5`).
 
 > [!TIP]
-> **Key highlights:** `spot_heavy` frame time reduced by **70.6%** (53.7 → **182.6 FPS**), and `dynamic_lights` by **47.5%** (56.4 → **107.4 FPS**).
+> **Key highlights:** `spot_heavy` frame time reduced by **76.8%** (53.7 → **231.2 FPS**), `dynamic_lights` by **50.0%** (56.4 → **112.9 FPS**), and `gdscript_hot_loop` by **16.2%** (476.6 → **568.4 FPS**).
 
 | Test | Vanilla `656c88bb4` | Aegis (current) | Delta (`mean`) | `1% low` (FPS) | `rCPU` (ms) | `rGPU` (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `static_shadows` | 1.42 ms (705.7 FPS) | **1.23 ms** (813.0 FPS) | **-13.2%** | 647.2 → **720.0** | 0.96 → **0.84** | 0.39 → **0.34** |
-| `dynamic_lights` | 17.73 ms (56.4 FPS) | **9.31 ms** (107.4 FPS) | **-47.5%** | 49.3 → **89.9** | 9.85 → **5.80** | 3.94 → **2.73** |
-| `spot_heavy` | 18.61 ms (53.7 FPS) | **5.48 ms** (182.6 FPS) | **-70.6%** | 45.4 → **150.0** | 8.62 → **4.53** | 2.06 → **1.38** |
-| `alpha_overdraw` | 2.26 ms (442.8 FPS) | **1.84 ms** (542.9 FPS) | **-18.4%** | 415.9 → **540.0** | 0.25 → 0.25 | 1.68 → **1.31** |
-| `physics_3d` | 0.83 ms (1199.9 FPS) | **0.76 ms** (1319.9 FPS) | **-9.1%** | 720.0 → 720.0 | 0.30 → **0.24** | 0.10 → **0.09** |
-| `gdscript_hot_loop` | 2.10 ms (476.6 FPS) | **1.99 ms** (503.8 FPS) | **-5.4%** | 432.0 → **443.6** | 0.16 → **0.15** | 0.06 → 0.06 |
-| `scene_tree_spawn` | 2.10 ms (476.7 FPS) | **2.04 ms** (489.9 FPS) | **-2.7%** | 406.3 → **454.8** | 0.17 → **0.14** | 0.09 → 0.13 |
+| `static_shadows` | 1.42 ms (705.7 FPS) | **1.22 ms** (818.3 FPS) | **-13.8%** | 647.2 → **712.9** | 0.96 → **0.84** | 0.39 → **0.34** |
+| `dynamic_lights` | 17.73 ms (56.4 FPS) | **8.86 ms** (112.9 FPS) | **-50.0%** | 49.3 → **92.0** | 9.85 → **5.34** | 3.94 → **2.61** |
+| `spot_heavy` | 18.61 ms (53.7 FPS) | **4.33 ms** (231.2 FPS) | **-76.8%** | 45.4 → **212.6** | 8.62 → **3.32** | 2.06 → **0.87** |
+| `alpha_overdraw` | 2.26 ms (442.8 FPS) | **1.85 ms** (539.4 FPS) | **-17.9%** | 415.9 → **521.7** | 0.25 → **0.23** | 1.68 → **1.32** |
+| `physics_3d` | 0.83 ms (1199.9 FPS) | **0.75 ms** (1326.0 FPS) | **-9.5%** | 720.0 → 720.0 | 0.30 → **0.25** | 0.10 → **0.09** |
+| `gdscript_hot_loop` | 2.10 ms (476.6 FPS) | **1.76 ms** (568.4 FPS) | **-16.2%** | 432.0 → **540.0** | 0.16 → **0.14** | 0.06 → **0.05** |
+| `scene_tree_spawn` | 2.10 ms (476.7 FPS) | **1.98 ms** (505.5 FPS) | **-5.7%** | 406.3 → **480.0** | 0.17 → **0.14** | 0.09 → 0.12 |
 
 <details>
 <summary><b>Draw calls & objects count (Vanilla → Aegis)</b></summary>
 
 | Test | `draws` | `objs` |
 | :--- | :---: | :---: |
-| `static_shadows` | 1.6 → 1.6 | 1854.5 → 1854.0 |
-| `dynamic_lights` | 156.1 → **143.7** | 7446.3 → **6837.2** |
-| `spot_heavy` | 53.9 → **46.8** | 9220.2 → **5583.6** |
+| `static_shadows` | 1.6 → 1.6 | 1854.5 → 1853.2 |
+| `dynamic_lights` | 156.1 → **144.2** | 7446.3 → **6859.5** |
+| `spot_heavy` | 53.9 → **46.2** | 9220.2 → **5524.2** |
 | `alpha_overdraw` | 48.0 → 48.0 | 48.0 → 48.0 |
 | `physics_3d` | 1.0 → 1.0 | 320.0 → 320.0 |
 | `gdscript_hot_loop` | 0.0 → 0.0 | 0.0 → 0.0 |
@@ -68,13 +68,15 @@ All numbers below come from `_aegis/aegis_bench_suite.gd` running on the same ma
 ## Optimizations
 
 - **Analytical local-space cubemap culling (`servers/rendering/renderer_scene_cull.cpp`)**: replaces per-face `Frustum(cm.get_projection_planes(xform))` construction for `OmniLight3D` shadow cubes with a single inverse-light transform per candidate followed by 6 axis-aligned depth-clamped checks.
-- **Parallel positional shadow pre-culling (`servers/rendering/renderer_scene_cull.h`, `.cpp`)**: dispatches read-only `DynamicBVH::aabb_query` passes across `WorkerThreadPool` for visible shadow-casting `OmniLight3D` (both cube and dual-paraboloid modes) and `SpotLight3D` nodes (`precull_count >= 4`), keeping `light_culler`, `RSG::*` updates, and shadow list assembly ordered on the main thread.
+- **Parallel positional shadow pre-culling (`servers/rendering/renderer_scene_cull.h`, `.cpp`)**: dispatches read-only `DynamicBVH::aabb_query` passes, spotlight `Frustum` culling, 6-face `OmniLight3D` cube binning, and 2-half dual-paraboloid binning across `WorkerThreadPool` for visible shadow-casting lights (`precull_count >= 4`), keeping `light_culler`, `RSG::*` updates, and shadow list assembly ordered on the main thread.
 - **Coverage loop invariant hoisting (`servers/rendering/renderer_scene_cull.cpp`)**: caches camera basis vectors, inverse viewport extent, and `Math::deg_to_rad(angle)` once outside the positional light coverage loop across Forward+, Mobile, and Compatibility.
-- **Spotlight shadow query fast path (`servers/rendering/renderer_scene_cull.cpp`)**: replaces `convex_query` and `Geometry3D::compute_convex_mesh_points` allocations with bounded `aabb_query` candidate collection followed by `Frustum` testing.
+- **Spotlight shadow query fast path (`servers/rendering/renderer_scene_cull.cpp`)**: replaces `convex_query` and `Geometry3D::compute_convex_mesh_points` allocations with bounded `aabb_query` candidate collection followed by flat `InstanceBounds` / `Frustum` testing.
 - **Skip redundant light-geometry pairing in Forward+ (`servers/rendering/renderer_scene_cull.h`, `.cpp`)**: checks pointer identity and `pair_mask` before `AABB::intersects`, and skips `INDEXER_GEOMETRY` re-pairing when moving standard lights without projectors or soft shadows in clustered renderers where per-mesh light lists are unused.
-- **Skip empty transparent pass and mirror shadow pass caching (`render_forward_clustered.cpp`, `render_forward_mobile.h`, `.cpp`, `rasterizer_scene_gles3.cpp`)**: skips the Forward+ transparent pass when `RENDER_LIST_ALPHA` is empty, hoists debug LOD threshold and framebuffer size lookups out of shadow pass appends, and skips sorting when a shadow list has at most one element.
-- **Lower unnamed node and raycast overhead (`scene/main/node.cpp`, `modules/godot_physics_3d/godot_space_3d.cpp`)**: avoids copying class name strings when generating default child names, skips empty `exclude` set lookups in `intersect_ray`, and normalizes the winning hit normal once after the loop.
+- **Forward+, cluster builder, pipeline lookup, and light storage (`render_forward_clustered.cpp`, `render_forward_mobile.h`, `.cpp`, `cluster_builder_rd.cpp`, `pipeline_hash_map_rd.h`, `light_storage.cpp`, `rasterizer_scene_gles3.cpp`)**: skips the Forward+ transparent pass when `RENDER_LIST_ALPHA` is empty, skips redundant implementation UBO recomputation and uploads during `shadow_pass` once a slot exists, groups `ClusterBuilderRD::bake_cluster()` elements into instanced draws per shape (`SPHERE`, `CONE`, `BOX`), switches `PipelineHashMapRD` from `RBMap` / `RBSet` to `HashMap` / `HashSet`, deduplicates `shadow_owners` lookups in `LightStorage::update_light_buffers`, and skips empty contact-shadow scans.
+- **Graphics backends and 2D rendering (`drivers/vulkan/rendering_device_driver_vulkan.h`, `.cpp`, `drivers/gles3/rasterizer_canvas_gles3.cpp`, `drivers/d3d12/rendering_device_driver_d3d12.cpp`, `servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp`)**: caches bound `VkPipeline` handles per command buffer and uses stack-allocated `ALLOCA_ARRAY` descriptor set lists in Vulkan, caches consecutive checked 2D materials and skips 2D light loops when `p_lights == nullptr` or `light_mask == 0` in RD and GLES3, fixes bone array length checks (`p_bones.size()`) in `request_polygon`, and preserves depth bias and per-attachment blend comparisons in D3D12.
+- **GDScript VM, scene tree, and raycast overhead (`modules/gdscript/gdscript.cpp`, `modules/gdscript/gdscript_vm.cpp`, `scene/main/node.cpp`, `modules/godot_physics_3d/godot_space_3d.cpp`)**: uses an inline 16-entry inheritance stack in `GDScriptInstance::notification`, fast-paths `Variant::BOOL` checks in `OPCODE_JUMP_IF` / `OPCODE_JUMP_IF_NOT` and skips redundant `VariantInternal::initialize` in `OPCODE_OPERATOR`, formats viewport ID group suffixes once on node enter/exit, avoids copying class name strings when generating default child names, skips empty `exclude` set lookups in `intersect_ray`, and normalizes the winning hit normal once after the loop.
 - **Positional screen-space contact shadows (PR #126848)**: adds opt-in contact shadows for `OmniLight3D` and `SpotLight3D` via `rendering/lights_and_shadows/contact_shadow/max_positional_lights` (default `0`, clamped to `0..16`) with English and Russian documentation entries.
+
 
 ## Tools
 
