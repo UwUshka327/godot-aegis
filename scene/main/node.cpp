@@ -168,17 +168,20 @@ void Node::_notification(int p_notification) {
 			data.is_auto_translate_dirty = true;
 			data.is_translation_domain_dirty = true;
 
-			if (data.input) {
-				add_to_group("_vp_input" + itos(get_viewport()->get_instance_id()));
-			}
-			if (data.shortcut_input) {
-				add_to_group("_vp_shortcut_input" + itos(get_viewport()->get_instance_id()));
-			}
-			if (data.unhandled_input) {
-				add_to_group("_vp_unhandled_input" + itos(get_viewport()->get_instance_id()));
-			}
-			if (data.unhandled_key_input) {
-				add_to_group("_vp_unhandled_key_input" + itos(get_viewport()->get_instance_id()));
+			if (data.input || data.shortcut_input || data.unhandled_input || data.unhandled_key_input) {
+				const String vp_id = itos(get_viewport()->get_instance_id());
+				if (data.input) {
+					add_to_group("_vp_input" + vp_id);
+				}
+				if (data.shortcut_input) {
+					add_to_group("_vp_shortcut_input" + vp_id);
+				}
+				if (data.unhandled_input) {
+					add_to_group("_vp_unhandled_input" + vp_id);
+				}
+				if (data.unhandled_key_input) {
+					add_to_group("_vp_unhandled_key_input" + vp_id);
+				}
 			}
 
 			data.tree->nodes_in_tree_count++;
@@ -208,17 +211,20 @@ void Node::_notification(int p_notification) {
 
 			data.tree->nodes_in_tree_count--;
 
-			if (data.input) {
-				remove_from_group("_vp_input" + itos(get_viewport()->get_instance_id()));
-			}
-			if (data.shortcut_input) {
-				remove_from_group("_vp_shortcut_input" + itos(get_viewport()->get_instance_id()));
-			}
-			if (data.unhandled_input) {
-				remove_from_group("_vp_unhandled_input" + itos(get_viewport()->get_instance_id()));
-			}
-			if (data.unhandled_key_input) {
-				remove_from_group("_vp_unhandled_key_input" + itos(get_viewport()->get_instance_id()));
+			if (data.input || data.shortcut_input || data.unhandled_input || data.unhandled_key_input) {
+				const String vp_id = itos(get_viewport()->get_instance_id());
+				if (data.input) {
+					remove_from_group("_vp_input" + vp_id);
+				}
+				if (data.shortcut_input) {
+					remove_from_group("_vp_shortcut_input" + vp_id);
+				}
+				if (data.unhandled_input) {
+					remove_from_group("_vp_unhandled_input" + vp_id);
+				}
+				if (data.unhandled_key_input) {
+					remove_from_group("_vp_unhandled_key_input" + vp_id);
+				}
 			}
 
 			// Remove from processing first.

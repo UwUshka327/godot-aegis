@@ -407,6 +407,8 @@ void RasterizerCanvasGLES3::canvas_render_items(RID p_to_render_target, Item *p_
 	Item *ci = p_item_list;
 	Item *canvas_group_owner = nullptr;
 	bool skip_item = false;
+	RID prev_checked_material;
+	GLES3::CanvasMaterialData *prev_checked_md = nullptr;
 
 	state.last_item_index = 0;
 
@@ -424,7 +426,11 @@ void RasterizerCanvasGLES3::canvas_render_items(RID p_to_render_target, Item *p_
 		// Check material for something that may change flow of rendering, but do not bind for now.
 		RID material = ci->material_owner == nullptr ? ci->material : ci->material_owner->material;
 		if (material.is_valid()) {
-			GLES3::CanvasMaterialData *md = static_cast<GLES3::CanvasMaterialData *>(material_storage->material_get_data(material, RSE::SHADER_CANVAS_ITEM));
+			if (material != prev_checked_material) {
+				prev_checked_material = material;
+				prev_checked_md = static_cast<GLES3::CanvasMaterialData *>(material_storage->material_get_data(material, RSE::SHADER_CANVAS_ITEM));
+			}
+			GLES3::CanvasMaterialData *md = prev_checked_md;
 			if (md && md->shader_data->valid) {
 				if (md->shader_data->uses_screen_texture && canvas_group_owner == nullptr) {
 					if (!material_screen_texture_cached) {
@@ -843,15 +849,18 @@ void RasterizerCanvasGLES3::_record_item_commands(const Item *p_item, RID p_rend
 	uint16_t light_count = 0;
 	uint16_t shadow_mask = 0;
 
-	{
+	if (p_lights != nullptr && p_item->light_mask != 0) {
 		Light *light = p_lights;
+		const int item_light_mask = p_item->light_mask;
+		const int item_z = p_item->z_final;
+		const Rect2 &item_rect = p_item->global_rect_cache;
 
 		while (light) {
-			if (light->render_index_cache >= 0 && p_item->light_mask & light->item_mask && p_item->z_final >= light->z_min && p_item->z_final <= light->z_max && p_item->global_rect_cache.intersects(light->rect_cache)) {
+			if (light->render_index_cache >= 0 && (item_light_mask & light->item_mask) && item_z >= light->z_min && item_z <= light->z_max && item_rect.intersects(light->rect_cache)) {
 				uint32_t light_index = light->render_index_cache;
 				lights[light_count >> 2] |= light_index << ((light_count & 3) * 8);
 
-				if (p_item->light_mask & light->item_shadow_mask) {
+				if (item_light_mask & light->item_shadow_mask) {
 					shadow_mask |= 1 << light_count;
 				}
 
@@ -2502,7 +2511,7 @@ RendererCanvasRender::PolygonID RasterizerCanvasGLES3::request_polygon(const Vec
 			glDisableVertexAttribArray(RSE::ARRAY_TEX_UV);
 		}
 
-		if ((uint32_t)p_indices.size() == vertex_count * 4 && (uint32_t)p_weights.size() == vertex_count * 4) {
+		if ((uint32_t)p_bones.size() == vertex_count * 4 && (uint32_t)p_weights.size() == vertex_count * 4) {
 			glEnableVertexAttribArray(RSE::ARRAY_BONES);
 			glVertexAttribPointer(RSE::ARRAY_BONES, 4, GL_UNSIGNED_INT, GL_FALSE, stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(base_offset * sizeof(float)));
 

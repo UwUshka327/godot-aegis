@@ -5427,9 +5427,6 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 		(&pipeline_desc.RasterizerState)->DepthBias = p_rasterization_state.depth_bias_constant_factor;
 		(&pipeline_desc.RasterizerState)->DepthBiasClamp = p_rasterization_state.depth_bias_clamp;
 		(&pipeline_desc.RasterizerState)->SlopeScaledDepthBias = p_rasterization_state.depth_bias_slope_factor;
-		(&pipeline_desc.RasterizerState)->DepthBias = 0;
-		(&pipeline_desc.RasterizerState)->DepthBiasClamp = 0.0f;
-		(&pipeline_desc.RasterizerState)->SlopeScaledDepthBias = 0.0f;
 	}
 	(&pipeline_desc.RasterizerState)->ForcedSampleCount = 0;
 	(&pipeline_desc.RasterizerState)->ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
@@ -5538,7 +5535,7 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 			}
 
 			if (i > 0 && all_attachments_same_blend) {
-				all_attachments_same_blend = &(&pipeline_desc.BlendState)->RenderTarget[i] == &(&pipeline_desc.BlendState)->RenderTarget[0];
+				all_attachments_same_blend = memcmp(&(&pipeline_desc.BlendState)->RenderTarget[i], &(&pipeline_desc.BlendState)->RenderTarget[0], sizeof(D3D12_RENDER_TARGET_BLEND_DESC)) == 0;
 			}
 		}
 

@@ -411,6 +411,8 @@ private:
 		VkCommandBuffer vk_command_buffer = VK_NULL_HANDLE;
 		Framebuffer *active_framebuffer = nullptr;
 		RenderPassInfo *active_render_pass = nullptr;
+		VkPipeline bound_render_pipeline = VK_NULL_HANDLE;
+		VkPipeline bound_compute_pipeline = VK_NULL_HANDLE;
 	};
 
 public:

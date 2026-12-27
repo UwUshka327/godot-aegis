@@ -1122,7 +1122,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		}
 		light_data.mask = light->cull_mask;
 
-		const int64_t contact_shadow_index = type == RSE::LIGHT_AREA ? -1 : p_render_data->positional_contact_shadows.find(light_instance->self);
+		const int64_t contact_shadow_index = (type == RSE::LIGHT_AREA || p_render_data->positional_contact_shadows.is_empty()) ? -1 : p_render_data->positional_contact_shadows.find(light_instance->self);
 		light_data.sscs_index = contact_shadow_index >= 0 ? p_render_data->contact_shadows.size() + uint32_t(contact_shadow_index) : 0xffffffff;
 
 		light_data.atlas_rect[0] = 0;
@@ -1164,10 +1164,10 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 			light_data.cos_spot_angle = MIN(Math::floor(Math::log2(MAX(MIN(texture_size.x, texture_size.y), 1.0f))), texture_storage->area_light_atlas_get_mipmaps()) - 1.0f; // max mipmaps
 		}
 
-		const bool needs_shadow =
-				shadow_atlas_ptr != nullptr &&
-				light->shadow &&
-				shadow_atlas_ptr->shadow_owners.has(light_instance->self);
+		const uint32_t *shadow_key_ptr = (shadow_atlas_ptr != nullptr && light->shadow)
+				? shadow_atlas_ptr->shadow_owners.getptr(light_instance->self)
+				: nullptr;
+		const bool needs_shadow = (shadow_key_ptr != nullptr);
 
 		bool in_shadow_range = true;
 		if (needs_shadow && light->distance_fade) {
@@ -1213,7 +1213,16 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		if (has_shadow) {
 			light_data.shadow_opacity = light->get_shadow_opacity_at_distance(distance);
 
-			float shadow_texel_size = light_instance_get_shadow_texel_size(light_instance->self, p_shadow_atlas);
+			const uint32_t shadow_key = *shadow_key_ptr;
+			const uint32_t q = (shadow_key >> QUADRANT_SHIFT) & 0x3;
+			const uint32_t s = shadow_key & SHADOW_INDEX_MASK;
+			const uint32_t subdiv = shadow_atlas_ptr->quadrants[q].subdivision;
+			const uint32_t atlas_size = shadow_atlas_ptr->size;
+			const uint32_t quad_size = atlas_size >> 1;
+			const uint32_t shadow_size = quad_size / subdiv;
+			const float inv_atlas_size = 1.0f / float(atlas_size);
+
+			const float shadow_texel_size = 1.0f / float(shadow_size);
 			light_data.shadow_normal_bias = light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * shadow_texel_size * 10.0;
 
 			if (type == RSE::LIGHT_SPOT) {
@@ -1225,7 +1234,18 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 			light_data.transmittance_bias = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS];
 
 			Vector2i omni_offset;
-			Rect2 rect = light_instance_get_shadow_atlas_rect(light_instance->self, p_shadow_atlas, omni_offset);
+			if (shadow_key & OMNI_LIGHT_FLAG) {
+				if (((s + 1) % subdiv) == 0) {
+					omni_offset.x = 1 - int(subdiv);
+					omni_offset.y = 1;
+				} else {
+					omni_offset.x = 1;
+					omni_offset.y = 0;
+				}
+			}
+			const uint32_t sx = (q & 1) * quad_size + (s % subdiv) * shadow_size;
+			const uint32_t sy = (q >> 1) * quad_size + (s / subdiv) * shadow_size;
+			const Rect2 rect(sx * inv_atlas_size, sy * inv_atlas_size, shadow_size * inv_atlas_size, shadow_size * inv_atlas_size);
 
 			light_data.atlas_rect[0] = rect.position.x;
 			light_data.atlas_rect[1] = rect.position.y;

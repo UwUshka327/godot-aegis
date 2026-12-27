@@ -759,6 +759,9 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 	to_render_target.render_target = p_to_render_target;
 	to_render_target.use_linear_colors = use_linear_colors;
 
+	RID prev_checked_material;
+	CanvasMaterialData *prev_checked_md = nullptr;
+
 	while (ci) {
 		if (ci->copy_back_buffer && canvas_group_owner == nullptr) {
 			backbuffer_copy = true;
@@ -773,7 +776,11 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 		RID material = ci->material_owner == nullptr ? ci->material : ci->material_owner->material;
 
 		if (material.is_valid()) {
-			CanvasMaterialData *md = static_cast<CanvasMaterialData *>(material_storage->material_get_data(material, RendererRD::MaterialStorage::SHADER_TYPE_2D));
+			if (material != prev_checked_material) {
+				prev_checked_material = material;
+				prev_checked_md = static_cast<CanvasMaterialData *>(material_storage->material_get_data(material, RendererRD::MaterialStorage::SHADER_TYPE_2D));
+			}
+			CanvasMaterialData *md = prev_checked_md;
 			if (md && md->shader_data->is_valid()) {
 				if (md->shader_data->uses_screen_texture && canvas_group_owner == nullptr) {
 					if (!material_screen_texture_cached) {
@@ -2364,16 +2371,19 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 	uint16_t light_count = 0;
 	uint16_t shadow_mask = 0;
 
-	{
+	if (p_lights != nullptr && p_item->light_mask != 0) {
 		Light *light = p_lights;
+		const int item_light_mask = p_item->light_mask;
+		const int item_z = p_item->z_final;
+		const Rect2 &item_rect = p_item->global_rect_cache;
 
 		while (light) {
-			if (light->render_index_cache >= 0 && p_item->light_mask & light->item_mask && p_item->z_final >= light->z_min && p_item->z_final <= light->z_max && p_item->global_rect_cache.intersects(light->rect_cache)) {
+			if (light->render_index_cache >= 0 && (item_light_mask & light->item_mask) && item_z >= light->z_min && item_z <= light->z_max && item_rect.intersects(light->rect_cache)) {
 				uint32_t light_index = light->render_index_cache;
 				// TODO: consider making lights a per-batch property and then baking light operations in the shader for better performance.
 				template_instance.lights[light_count >> 2] |= light_index << ((light_count & 3) * 8);
 
-				if (p_item->light_mask & light->item_shadow_mask) {
+				if (item_light_mask & light->item_shadow_mask) {
 					shadow_mask |= 1 << light_count;
 				}
 

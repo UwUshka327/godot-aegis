@@ -771,7 +771,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					Variant::ValidatedOperatorEvaluator op_func = *reinterpret_cast<Variant::ValidatedOperatorEvaluator *>(&_code_ptr[ip + 7]);
 
 					// Make sure the return value has the correct type.
-					VariantInternal::initialize(dst, ret_type);
+					if (unlikely(dst->get_type() != ret_type)) {
+						VariantInternal::initialize(dst, ret_type);
+					}
 					op_func(a, b, dst);
 				} else {
 					// If the signature doesn't match, we have to use the slow path.
@@ -2717,7 +2719,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GET_VARIANT_PTR(test, 0);
 
-				bool result = test->booleanize();
+				bool result = likely(test->get_type() == Variant::BOOL) ? *VariantInternal::get_bool(test) : test->booleanize();
 
 				if (result) {
 					int to = _code_ptr[ip + 2];
@@ -2734,7 +2736,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GET_VARIANT_PTR(test, 0);
 
-				bool result = test->booleanize();
+				bool result = likely(test->get_type() == Variant::BOOL) ? *VariantInternal::get_bool(test) : test->booleanize();
 
 				if (!result) {
 					int to = _code_ptr[ip + 2];

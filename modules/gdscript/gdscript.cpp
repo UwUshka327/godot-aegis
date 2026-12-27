@@ -1985,14 +1985,26 @@ void GDScriptInstance::notification(int p_notification, bool p_reversed) {
 	const Variant *args[1] = { &value };
 	const StringName &notification_str = GDScriptLanguage::get_singleton()->strings._notification;
 
-	LocalVector<GDScript *> script_stack;
+	GDScript *inline_stack[16];
+	LocalVector<GDScript *> heap_stack;
+	GDScript **script_stack = inline_stack;
 	uint32_t script_count = 0;
-	for (GDScript *sptr = script.ptr(); sptr; sptr = sptr->base.ptr(), ++script_count) {
-		script_stack.push_back(sptr);
+	for (GDScript *sptr = script.ptr(); sptr; sptr = sptr->base.ptr()) {
+		if (likely(script_count < 16)) {
+			inline_stack[script_count] = sptr;
+		} else {
+			if (script_count == 16) {
+				heap_stack.resize(16);
+				memcpy(heap_stack.ptr(), inline_stack, sizeof(inline_stack));
+			}
+			heap_stack.push_back(sptr);
+			script_stack = heap_stack.ptr();
+		}
+		++script_count;
 	}
 
-	const int start = p_reversed ? 0 : script_count - 1;
-	const int end = p_reversed ? script_count : -1;
+	const int start = p_reversed ? 0 : int(script_count) - 1;
+	const int end = p_reversed ? int(script_count) : -1;
 	const int step = p_reversed ? 1 : -1;
 
 	for (int idx = start; idx != end; idx += step) {
