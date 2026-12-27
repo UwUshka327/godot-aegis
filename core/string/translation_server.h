@@ -64,10 +64,7 @@ class TranslationServer : public Object {
 		String default_country;
 		HashSet<String> supported_countries;
 	};
-#if !defined(__e2k__)
-	static inline Vector<LocaleScriptInfo> locale_script_info;
-#endif
-
+	
 	struct Locale {
 		String language;
 		String script;
