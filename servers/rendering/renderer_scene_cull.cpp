@@ -2424,9 +2424,12 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 void RendererSceneCull::_positional_shadow_precull_task(uint32_t p_index, PositionalShadowPreCullTask *p_task) {
 	PositionalShadowPreCullItem &item = p_task->items[p_index];
 	item.candidates.clear();
+	for (int f = 0; f < 6; f++) {
+		item.omni_face_candidates[f].clear();
+	}
 
 	struct CullPositionalPreAABB {
-		LocalVector<Instance *> *result;
+		PositionalShadowPreCullItem *item;
 		uint32_t caster_mask;
 		const Frustum *spot_frustum;
 		_FORCE_INLINE_ bool operator()(void *p_data) {
@@ -2440,13 +2443,39 @@ void RendererSceneCull::_positional_shadow_precull_task(uint32_t p_index, Positi
 			if (spot_frustum != nullptr && !InstanceBounds(inst->transformed_aabb).in_frustum(*spot_frustum)) {
 				return false;
 			}
-			result->push_back(inst);
+			if (item->has_omni_cube) {
+				const AABB local_aabb = item->omni_inv_transform.xform(inst->transformed_aabb);
+				const Vector3 &mn = local_aabb.position;
+				const Vector3 mx = local_aabb.position + local_aabb.size;
+				const real_t r = item->omni_radius;
+				const real_t zn = item->omni_z_near;
+				if (MIN(mx.x, r) >= zn && mn.x <= r && mx.y >= -MIN(mx.x, r) && mn.y <= MIN(mx.x, r) && mx.z >= -MIN(mx.x, r) && mn.z <= MIN(mx.x, r)) {
+					item->omni_face_candidates[0].push_back(inst);
+				}
+				if (MIN(-mn.x, r) >= zn && -mx.x <= r && mx.y >= -MIN(-mn.x, r) && mn.y <= MIN(-mn.x, r) && mx.z >= -MIN(-mn.x, r) && mn.z <= MIN(-mn.x, r)) {
+					item->omni_face_candidates[1].push_back(inst);
+				}
+				if (MIN(-mn.y, r) >= zn && -mx.y <= r && mx.x >= -MIN(-mn.y, r) && mn.x <= MIN(-mn.y, r) && mx.z >= -MIN(-mn.y, r) && mn.z <= MIN(-mn.y, r)) {
+					item->omni_face_candidates[2].push_back(inst);
+				}
+				if (MIN(mx.y, r) >= zn && mn.y <= r && mx.x >= -MIN(mx.y, r) && mn.x <= MIN(mx.y, r) && mx.z >= -MIN(mx.y, r) && mn.z <= MIN(mx.y, r)) {
+					item->omni_face_candidates[3].push_back(inst);
+				}
+				if (MIN(mx.z, r) >= zn && mn.z <= r && mx.x >= -MIN(mx.z, r) && mn.x <= MIN(mx.z, r) && mx.y >= -MIN(mx.z, r) && mn.y <= MIN(mx.z, r)) {
+					item->omni_face_candidates[4].push_back(inst);
+				}
+				if (MIN(-mn.z, r) >= zn && -mx.z <= r && mx.x >= -MIN(-mn.z, r) && mn.x <= MIN(-mn.z, r) && mx.y >= -MIN(-mn.z, r) && mn.y <= MIN(-mn.z, r)) {
+					item->omni_face_candidates[5].push_back(inst);
+				}
+				return false;
+			}
+			item->candidates.push_back(inst);
 			return false;
 		}
 	};
 
 	CullPositionalPreAABB cull_aabb;
-	cull_aabb.result = &item.candidates;
+	cull_aabb.item = &item;
 	cull_aabb.caster_mask = item.caster_mask;
 	cull_aabb.spot_frustum = item.has_spot_frustum ? &item.spot_frustum : nullptr;
 	p_task->scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(item.light_aabb, cull_aabb);
@@ -3858,6 +3887,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 						spot_cm.set_perspective(angle * 2.0, 1.0, z_near, radius);
 						item.spot_frustum = Frustum(spot_cm.get_projection_planes(spot_xform));
 						item.has_spot_frustum = true;
+					} else if (light_type == RSE::LIGHT_OMNI && RSG::light_storage->light_omni_get_shadow_mode(ins->base) != RSE::LIGHT_OMNI_SHADOW_DUAL_PARABOLOID && RSG::light_storage->light_instances_can_render_shadow_cube()) {
+						Transform3D omni_xform = ins->transform;
+						omni_xform.orthonormalize();
+						item.omni_radius = radius;
+						item.omni_z_near = MIN(0.025f, radius);
+						item.omni_inv_transform = omni_xform.affine_inverse();
+						item.has_omni_cube = true;
 					}
 					entry.precull_idx = (int32_t)positional_precull_items.size();
 					positional_precull_items.push_back(item);
@@ -3887,13 +3923,90 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				Instance *ins = entry.instance;
 				InstanceLightData *light = static_cast<InstanceLightData *>(ins->base_data);
 				if (max_shadows_used < MAX_UPDATE_SHADOWS) {
-					const LocalVector<Instance *> *pre_list = (use_precull && entry.precull_idx >= 0) ? &positional_precull_items[entry.precull_idx].candidates : nullptr;
-					const bool pre_spot_applied = (pre_list != nullptr) && positional_precull_items[entry.precull_idx].has_spot_frustum;
-					RENDER_TIMESTAMP("> Render Light3D " + itos(entry.light_idx));
-					if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers, pre_list, pre_spot_applied)) {
-						light->make_shadow_dirty();
+					const bool pre_omni_cube = (use_precull && entry.precull_idx >= 0 && positional_precull_items[entry.precull_idx].has_omni_cube);
+					if (pre_omni_cube && max_shadows_used + 6 <= MAX_UPDATE_SHADOWS) {
+						static const Basis cube_face_bases[6] = {
+							Transform3D().looking_at(Vector3(+1, 0, 0), Vector3(0, -1, 0)).basis,
+							Transform3D().looking_at(Vector3(-1, 0, 0), Vector3(0, -1, 0)).basis,
+							Transform3D().looking_at(Vector3(0, -1, 0), Vector3(0, 0, -1)).basis,
+							Transform3D().looking_at(Vector3(0, +1, 0), Vector3(0, 0, +1)).basis,
+							Transform3D().looking_at(Vector3(0, 0, +1), Vector3(0, -1, 0)).basis,
+							Transform3D().looking_at(Vector3(0, 0, -1), Vector3(0, -1, 0)).basis,
+						};
+						PositionalShadowPreCullItem &pre_item = positional_precull_items[entry.precull_idx];
+						Transform3D omni_xform = ins->transform;
+						omni_xform.orthonormalize();
+						Projection cm;
+						cm.set_perspective(90, 1, pre_item.omni_z_near, pre_item.omni_radius);
+						bool animated_found = false;
+						bool need_mesh_update = false;
+						const bool cull_with_light_culler = !light->is_shadow_update_full();
+						for (int f = 0; f < 6; f++) {
+							RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
+							const uint32_t fcount = pre_item.omni_face_candidates[f].size();
+							if (fcount > 0) {
+								Instance *const *fptr = pre_item.omni_face_candidates[f].ptr();
+								if (cull_with_light_culler) {
+									instance_shadow_cull_result.clear();
+									for (uint32_t j = 0; j < fcount; j++) {
+										Instance *cand = fptr[j];
+										if ((cand->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(cand->base)) {
+											continue;
+										}
+										instance_shadow_cull_result.push_back(cand);
+									}
+									light_culler->cull_regular_light(instance_shadow_cull_result);
+									const uint32_t kept = instance_shadow_cull_result.size();
+									for (uint32_t j = 0; j < kept; j++) {
+										Instance *cand = instance_shadow_cull_result[j];
+										InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(cand->base_data);
+										if (geom->material_is_animated) {
+											animated_found = true;
+										}
+										if (cand->mesh_instance.is_valid()) {
+											RSG::mesh_storage->mesh_instance_check_for_update(cand->mesh_instance);
+											need_mesh_update = true;
+										}
+										shadow_data.instances.push_back(geom->geometry_instance);
+									}
+								} else {
+									for (uint32_t j = 0; j < fcount; j++) {
+										Instance *cand = fptr[j];
+										if ((cand->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(cand->base)) {
+											continue;
+										}
+										InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(cand->base_data);
+										if (geom->material_is_animated) {
+											animated_found = true;
+										}
+										if (cand->mesh_instance.is_valid()) {
+											RSG::mesh_storage->mesh_instance_check_for_update(cand->mesh_instance);
+											need_mesh_update = true;
+										}
+										shadow_data.instances.push_back(geom->geometry_instance);
+									}
+								}
+							}
+							Transform3D face_xform(omni_xform.basis * cube_face_bases[f], omni_xform.origin);
+							RSG::light_storage->light_instance_set_shadow_transform(light->instance, cm, face_xform, pre_item.omni_radius, 0, f, 0);
+							shadow_data.light = light->instance;
+							shadow_data.pass = f;
+						}
+						if (need_mesh_update) {
+							RSG::mesh_storage->update_mesh_instances();
+						}
+						if (animated_found) {
+							light->make_shadow_dirty();
+						}
+					} else {
+						const LocalVector<Instance *> *pre_list = (use_precull && entry.precull_idx >= 0) ? &positional_precull_items[entry.precull_idx].candidates : nullptr;
+						const bool pre_spot_applied = (pre_list != nullptr) && positional_precull_items[entry.precull_idx].has_spot_frustum;
+						RENDER_TIMESTAMP("> Render Light3D " + itos(entry.light_idx));
+						if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers, pre_list, pre_spot_applied)) {
+							light->make_shadow_dirty();
+						}
+						RENDER_TIMESTAMP("< Render Light3D " + itos(entry.light_idx));
 					}
-					RENDER_TIMESTAMP("< Render Light3D " + itos(entry.light_idx));
 				} else {
 					light->make_shadow_dirty();
 				}

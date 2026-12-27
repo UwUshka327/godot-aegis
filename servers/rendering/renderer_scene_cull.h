@@ -1137,8 +1137,13 @@ public:
 		AABB light_aabb;
 		uint32_t caster_mask = 0;
 		bool has_spot_frustum = false;
+		bool has_omni_cube = false;
+		real_t omni_radius = 0.0f;
+		real_t omni_z_near = 0.0f;
+		Transform3D omni_inv_transform;
 		Frustum spot_frustum;
 		LocalVector<Instance *> candidates;
+		LocalVector<Instance *> omni_face_candidates[6];
 	};
 
 	struct PositionalShadowPreCullTask {
