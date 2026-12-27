@@ -463,6 +463,35 @@ void ClusterBuilderRD::bake_cluster() {
 			RD::get_singleton()->buffer_update(state_uniform, 0, sizeof(StateUniform), &state);
 		}
 
+		// Group elements by bounding shape so each shape renders in a single instanced draw call.
+		uint32_t shape_counts[3] = { 0, 0, 0 };
+		for (uint32_t i = 0; i < render_element_count; i++) {
+			const RenderElementData &el = render_elements[i];
+			if (el.type == ELEMENT_TYPE_OMNI_LIGHT || (el.type == ELEMENT_TYPE_SPOT_LIGHT && el.has_wide_spot_angle)) {
+				shape_counts[0]++;
+			} else if (el.type == ELEMENT_TYPE_SPOT_LIGHT) {
+				shape_counts[1]++;
+			} else {
+				shape_counts[2]++;
+			}
+		}
+
+		uint32_t shape_offsets[3] = { 0, shape_counts[0], shape_counts[0] + shape_counts[1] };
+		uint32_t write_cursor[3] = { shape_offsets[0], shape_offsets[1], shape_offsets[2] };
+		thread_local LocalVector<RenderElementData> sorted_elements;
+		sorted_elements.resize(render_element_count);
+		for (uint32_t i = 0; i < render_element_count; i++) {
+			const RenderElementData &el = render_elements[i];
+			uint32_t bucket = 2;
+			if (el.type == ELEMENT_TYPE_OMNI_LIGHT || (el.type == ELEMENT_TYPE_SPOT_LIGHT && el.has_wide_spot_angle)) {
+				bucket = 0;
+			} else if (el.type == ELEMENT_TYPE_SPOT_LIGHT) {
+				bucket = 1;
+			}
+			sorted_elements[write_cursor[bucket]++] = el;
+		}
+		memcpy(render_elements, sorted_elements.ptr(), sizeof(RenderElementData) * render_element_count);
+
 		// Update instances.
 
 		RD::get_singleton()->buffer_update(element_buffer, 0, sizeof(RenderElementData) * render_element_count, render_elements);
@@ -478,40 +507,26 @@ void ClusterBuilderRD::bake_cluster() {
 			rd->draw_list_bind_render_pipeline(draw_list, shared->cluster_render.shader_pipelines[use_msaa ? ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_MSAA : ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_NORMAL]);
 			rd->draw_list_bind_uniform_set(draw_list, cluster_render_uniform_set, 0);
 
-			enum BoundShape {
-				BOUND_NONE,
-				BOUND_SPHERE,
-				BOUND_CONE,
-				BOUND_BOX,
-			};
-			BoundShape bound_shape = BOUND_NONE;
-
-			for (uint32_t i = 0; i < render_element_count; i++) {
-				const RenderElementData &el = render_elements[i];
-				BoundShape target_shape = BOUND_BOX;
-				if (el.type == ELEMENT_TYPE_OMNI_LIGHT || (el.type == ELEMENT_TYPE_SPOT_LIGHT && el.has_wide_spot_angle)) {
-					target_shape = BOUND_SPHERE;
-				} else if (el.type == ELEMENT_TYPE_SPOT_LIGHT) {
-					target_shape = BOUND_CONE;
-				}
-
-				if (target_shape != bound_shape) {
-					bound_shape = target_shape;
-					if (target_shape == BOUND_SPHERE) {
-						rd->draw_list_bind_vertex_array(draw_list, shared->sphere_vertex_array);
-						rd->draw_list_bind_index_array(draw_list, shared->sphere_index_array);
-					} else if (target_shape == BOUND_CONE) {
-						rd->draw_list_bind_vertex_array(draw_list, shared->cone_vertex_array);
-						rd->draw_list_bind_index_array(draw_list, shared->cone_index_array);
-					} else {
-						rd->draw_list_bind_vertex_array(draw_list, shared->box_vertex_array);
-						rd->draw_list_bind_index_array(draw_list, shared->box_index_array);
-					}
-				}
-
-				push_constant.base_index = i;
+			if (shape_counts[0] > 0) {
+				rd->draw_list_bind_vertex_array(draw_list, shared->sphere_vertex_array);
+				rd->draw_list_bind_index_array(draw_list, shared->sphere_index_array);
+				push_constant.base_index = shape_offsets[0];
 				rd->draw_list_set_push_constant(draw_list, &push_constant, sizeof(ClusterBuilderSharedDataRD::ClusterRender::PushConstant));
-				rd->draw_list_draw(draw_list, true, 1);
+				rd->draw_list_draw(draw_list, true, shape_counts[0]);
+			}
+			if (shape_counts[1] > 0) {
+				rd->draw_list_bind_vertex_array(draw_list, shared->cone_vertex_array);
+				rd->draw_list_bind_index_array(draw_list, shared->cone_index_array);
+				push_constant.base_index = shape_offsets[1];
+				rd->draw_list_set_push_constant(draw_list, &push_constant, sizeof(ClusterBuilderSharedDataRD::ClusterRender::PushConstant));
+				rd->draw_list_draw(draw_list, true, shape_counts[1]);
+			}
+			if (shape_counts[2] > 0) {
+				rd->draw_list_bind_vertex_array(draw_list, shared->box_vertex_array);
+				rd->draw_list_bind_index_array(draw_list, shared->box_index_array);
+				push_constant.base_index = shape_offsets[2];
+				rd->draw_list_set_push_constant(draw_list, &push_constant, sizeof(ClusterBuilderSharedDataRD::ClusterRender::PushConstant));
+				rd->draw_list_draw(draw_list, true, shape_counts[2]);
 			}
 			rd->draw_list_end();
 		}
