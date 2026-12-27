@@ -2428,12 +2428,16 @@ void RendererSceneCull::_positional_shadow_precull_task(uint32_t p_index, Positi
 	struct CullPositionalPreAABB {
 		LocalVector<Instance *> *result;
 		uint32_t caster_mask;
+		const Frustum *spot_frustum;
 		_FORCE_INLINE_ bool operator()(void *p_data) {
 			Instance *inst = (Instance *)p_data;
 			if (!inst->visible || !((1 << inst->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !(inst->layer_mask & caster_mask)) {
 				return false;
 			}
 			if (!static_cast<InstanceGeometryData *>(inst->base_data)->can_cast_shadows) {
+				return false;
+			}
+			if (spot_frustum != nullptr && !InstanceBounds(inst->transformed_aabb).in_frustum(*spot_frustum)) {
 				return false;
 			}
 			result->push_back(inst);
@@ -2444,10 +2448,11 @@ void RendererSceneCull::_positional_shadow_precull_task(uint32_t p_index, Positi
 	CullPositionalPreAABB cull_aabb;
 	cull_aabb.result = &item.candidates;
 	cull_aabb.caster_mask = item.caster_mask;
+	cull_aabb.spot_frustum = item.has_spot_frustum ? &item.spot_frustum : nullptr;
 	p_task->scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(item.light_aabb, cull_aabb);
 }
 
-bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers, const LocalVector<Instance *> *p_precull_candidates) {
+bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers, const LocalVector<Instance *> *p_precull_candidates, bool p_precull_spot_frustum_applied) {
 	InstanceLightData *light = static_cast<InstanceLightData *>(p_instance->base_data);
 
 	Transform3D light_transform = p_instance->transform;
@@ -2779,20 +2784,34 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 			const uint32_t candidate_count = instance_shadow_cull_result.size();
 			if (candidate_count > 0) {
-				Frustum spot_frustum(cm.get_projection_planes(light_transform));
-				for (uint32_t j = 0; j < candidate_count; j++) {
-					Instance *inst = instance_shadow_cull_result[j];
-					if (!InstanceBounds(inst->transformed_aabb).in_frustum(spot_frustum)) {
-						continue;
+				if (p_precull_spot_frustum_applied) {
+					for (uint32_t j = 0; j < candidate_count; j++) {
+						Instance *inst = instance_shadow_cull_result[j];
+						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(inst->base_data);
+						if (geom->material_is_animated) {
+							animated_material_found = true;
+						}
+						if (inst->mesh_instance.is_valid()) {
+							RSG::mesh_storage->mesh_instance_check_for_update(inst->mesh_instance);
+						}
+						shadow_data.instances.push_back(geom->geometry_instance);
 					}
-					InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(inst->base_data);
-					if (geom->material_is_animated) {
-						animated_material_found = true;
+				} else {
+					const Frustum spot_frustum(cm.get_projection_planes(light_transform));
+					for (uint32_t j = 0; j < candidate_count; j++) {
+						Instance *inst = instance_shadow_cull_result[j];
+						if (!InstanceBounds(inst->transformed_aabb).in_frustum(spot_frustum)) {
+							continue;
+						}
+						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(inst->base_data);
+						if (geom->material_is_animated) {
+							animated_material_found = true;
+						}
+						if (inst->mesh_instance.is_valid()) {
+							RSG::mesh_storage->mesh_instance_check_for_update(inst->mesh_instance);
+						}
+						shadow_data.instances.push_back(geom->geometry_instance);
 					}
-					if (inst->mesh_instance.is_valid()) {
-						RSG::mesh_storage->mesh_instance_check_for_update(inst->mesh_instance);
-					}
-					shadow_data.instances.push_back(geom->geometry_instance);
 				}
 				RSG::mesh_storage->update_mesh_instances();
 			}
@@ -3830,6 +3849,16 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 					item.instance = ins;
 					item.light_aabb = AABB(ins->transform.origin - Vector3(radius, radius, radius), Vector3(radius, radius, radius) * 2.0f);
 					item.caster_mask = caster_mask;
+					if (light_type == RSE::LIGHT_SPOT) {
+						const real_t angle = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
+						const real_t z_near = MIN(0.025f, radius);
+						Transform3D spot_xform = ins->transform;
+						spot_xform.orthonormalize();
+						Projection spot_cm;
+						spot_cm.set_perspective(angle * 2.0, 1.0, z_near, radius);
+						item.spot_frustum = Frustum(spot_cm.get_projection_planes(spot_xform));
+						item.has_spot_frustum = true;
+					}
 					entry.precull_idx = (int32_t)positional_precull_items.size();
 					positional_precull_items.push_back(item);
 				}
@@ -3859,8 +3888,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				InstanceLightData *light = static_cast<InstanceLightData *>(ins->base_data);
 				if (max_shadows_used < MAX_UPDATE_SHADOWS) {
 					const LocalVector<Instance *> *pre_list = (use_precull && entry.precull_idx >= 0) ? &positional_precull_items[entry.precull_idx].candidates : nullptr;
+					const bool pre_spot_applied = (pre_list != nullptr) && positional_precull_items[entry.precull_idx].has_spot_frustum;
 					RENDER_TIMESTAMP("> Render Light3D " + itos(entry.light_idx));
-					if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers, pre_list)) {
+					if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers, pre_list, pre_spot_applied)) {
 						light->make_shadow_dirty();
 					}
 					RENDER_TIMESTAMP("< Render Light3D " + itos(entry.light_idx));
