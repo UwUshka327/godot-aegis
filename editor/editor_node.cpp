@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "editor_node.h"
+#include "_aegis/aegis_native_jit.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -232,6 +233,123 @@ extern void godot_js_os_download_buffer(const uint8_t *p_buf, int p_buf_size, co
 #endif // WEB_ENABLED
 
 EditorNode *EditorNode::singleton = nullptr;
+
+class AegisNativeExportPlugin : public EditorExportPlugin {
+	GDCLASS(AegisNativeExportPlugin, EditorExportPlugin);
+
+protected:
+	String get_name() const override {
+		return "AegisNative";
+	}
+
+	void _export_begin(const HashSet<String> &p_features, bool p_debug, const String &p_path, int p_flags) override {
+		const String src_dir = ProjectSettings::get_singleton()->globalize_path("res://aegis_native/src");
+		if (p_features.has("ios") || p_features.has("web")) {
+			if (DirAccess::exists(src_dir)) {
+				AegisNativeJIT::generate_static_registry(src_dir, src_dir.path_join("aegis_static_registry.gen.cpp"));
+			}
+			return;
+		}
+		if (p_features.has("android")) {
+			const char *android_abis[][2] = { { "arm64", "android_arm64" }, { "x86_64", "android_x86_64" }, { "arm32", "android_arm32" } };
+			for (const auto &abi : android_abis) {
+				if (!p_features.has(abi[0])) {
+					continue;
+				}
+				const String plat = abi[1];
+				const String bin_dir = ProjectSettings::get_singleton()->globalize_path("res://aegis_native/bin/" + plat);
+				if (DirAccess::exists(src_dir)) {
+					Ref<DirAccess> sda = DirAccess::open(src_dir);
+					if (sda.is_valid()) {
+						DirAccess::make_dir_recursive_absolute(bin_dir);
+						sda->list_dir_begin();
+						String fname = sda->get_next();
+						while (!fname.is_empty()) {
+							if (!sda->current_is_dir() && fname.ends_with(".cpp") && !fname.begins_with("aegis_static_registry")) {
+								const String hash = fname.get_basename();
+								const String out_lib = bin_dir.path_join("lib" + hash + ".so");
+								if (!FileAccess::exists(out_lib)) {
+									AegisNativeJIT::cross_compile_source(src_dir.path_join(fname), out_lib, plat);
+								}
+							}
+							fname = sda->get_next();
+						}
+						sda->list_dir_end();
+					}
+				}
+				if (DirAccess::exists(bin_dir)) {
+					Ref<DirAccess> bda = DirAccess::open(bin_dir);
+					if (bda.is_valid()) {
+						Vector<String> tags;
+						tags.push_back(abi[0]);
+						bda->list_dir_begin();
+						String fname = bda->get_next();
+						while (!fname.is_empty()) {
+							if (!bda->current_is_dir() && fname.ends_with(".so")) {
+								add_shared_object("res://aegis_native/bin/" + plat + "/" + fname, tags, String());
+							}
+							fname = bda->get_next();
+						}
+						bda->list_dir_end();
+					}
+				}
+			}
+			return;
+		}
+		String os_name;
+		if (p_features.has("windows")) {
+			os_name = "windows";
+		} else if (p_features.has("linux")) {
+			os_name = "linux";
+		} else if (p_features.has("macos")) {
+			os_name = "macos";
+		} else {
+			return;
+		}
+		String arch = "x86_64";
+		if (p_features.has("arm64")) {
+			arch = "arm64";
+		} else if (p_features.has("x86_32")) {
+			arch = "x86_32";
+		}
+		const String plat = os_name + "_" + arch;
+		const String ext = AegisNativeJIT::_platform_lib_ext(plat);
+		const String bin_dir = ProjectSettings::get_singleton()->globalize_path("res://aegis_native/bin/" + plat);
+		if (DirAccess::exists(src_dir)) {
+			Ref<DirAccess> sda = DirAccess::open(src_dir);
+			if (sda.is_valid()) {
+				DirAccess::make_dir_recursive_absolute(bin_dir);
+				sda->list_dir_begin();
+				String fname = sda->get_next();
+				while (!fname.is_empty()) {
+					if (!sda->current_is_dir() && fname.ends_with(".cpp") && !fname.begins_with("aegis_static_registry")) {
+						const String hash = fname.get_basename();
+						const String out_lib = bin_dir.path_join(hash + ext);
+						if (!FileAccess::exists(out_lib)) {
+							AegisNativeJIT::cross_compile_source(src_dir.path_join(fname), out_lib, plat);
+						}
+					}
+					fname = sda->get_next();
+				}
+				sda->list_dir_end();
+			}
+		}
+		if (DirAccess::exists(bin_dir)) {
+			Ref<DirAccess> bda = DirAccess::open(bin_dir);
+			if (bda.is_valid()) {
+				bda->list_dir_begin();
+				String fname = bda->get_next();
+				while (!fname.is_empty()) {
+					if (!bda->current_is_dir() && fname.ends_with(ext)) {
+						add_shared_object("res://aegis_native/bin/" + plat + "/" + fname, Vector<String>(), "aegis_native/bin/" + plat);
+					}
+					fname = bda->get_next();
+				}
+				bda->list_dir_end();
+			}
+		}
+	}
+};
 
 static const String EDITOR_NODE_CONFIG_SECTION = "EditorNode";
 
@@ -4258,6 +4376,15 @@ void EditorNode::_tool_menu_option(int p_idx) {
 		} break;
 		case TOOLS_CLEAR_PROJECT_CACHE: {
 			clear_cache_dialog->popup_centered();
+		} break;
+		case TOOLS_CLEAR_AEGIS_NATIVE_CACHE: {
+			AegisNativeJIT::unload_unused_libraries();
+			const String godot_cache_dir = ProjectSettings::get_singleton()->globalize_path("res://.godot/aegis_native");
+			const String user_dir = ProjectSettings::get_singleton()->globalize_path("user://aegis_native");
+			const String res_dir = ProjectSettings::get_singleton()->globalize_path("res://aegis_native/bin");
+			OS::get_singleton()->move_to_trash(godot_cache_dir);
+			OS::get_singleton()->move_to_trash(user_dir);
+			OS::get_singleton()->move_to_trash(res_dir);
 		} break;
 		case TOOLS_CUSTOM: {
 			if (tool_menu->get_item_submenu(p_idx) == "") {
@@ -8336,6 +8463,7 @@ void EditorNode::_build_project_menu(bool p_dark_mode) {
 		tool_menu->add_shortcut(ED_GET_SHORTCUT("editor/engine_compilation_configuration_editor"), TOOLS_BUILD_PROFILE_MANAGER);
 		tool_menu->add_shortcut(ED_GET_SHORTCUT("editor/upgrade_project"), TOOLS_PROJECT_UPGRADE);
 		tool_menu->add_shortcut(ED_GET_SHORTCUT("editor/clear_project_cache"), TOOLS_CLEAR_PROJECT_CACHE);
+		tool_menu->add_item(TTR("Clear @native Cache"), TOOLS_CLEAR_AEGIS_NATIVE_CACHE);
 	}
 	project_menu->add_submenu_node_item(TTRC("Tools"), tool_menu);
 
@@ -9774,6 +9902,10 @@ EditorNode::EditorNode() {
 	dedicated_server_export_plugin.instantiate();
 
 	EditorExport::get_singleton()->add_export_plugin(dedicated_server_export_plugin);
+
+	Ref<AegisNativeExportPlugin> aegis_native_export_plugin;
+	aegis_native_export_plugin.instantiate();
+	EditorExport::get_singleton()->add_export_plugin(aegis_native_export_plugin);
 
 #ifdef RD_ENABLED
 	Ref<ShaderBakerExportPlugin> shader_baker_export_plugin;

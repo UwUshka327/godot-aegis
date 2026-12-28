@@ -24236,3 +24236,21 @@ msgstr ""
 "версии 4.3, поэтому в том случае, если этот код был написан до 4.3, он "
 "перестанет работать. Рекомендуется указать z-компонент пространства клипа "
 "напрямую, т.е. использовать «vec4(VERTEX.xy, 1.0, 1.0)»."
+
+msgid "@native fallback to GDScriptVM in '%s': %s"
+msgstr "Откат @native на GDScriptVM в «%s»: %s"
+
+msgid "Requires a non-vararg, non-coroutine static func."
+msgstr "Требуется static func без vararg и без await (корутин)."
+
+msgid "Unsupported return type (allowed: int, float, bool, void)."
+msgstr "Неподдерживаемый тип возврата (допустимы: int, float, bool, void)."
+
+msgid "Parameter '%s' must have explicit int/float/bool type without default value."
+msgstr "Параметр «%s» должен иметь явный тип int, float или bool без значения по умолчанию."
+
+msgid "Function body contains an unsupported statement, expression, or type."
+msgstr "Тело функции содержит неподдерживаемую инструкцию, выражение или тип."
+
+msgid "C++ build failed (exit %d): %s"
+msgstr "Ошибка сборки C++ (код %d): %s"

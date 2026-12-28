@@ -185,6 +185,7 @@ GDScriptParser::GDScriptParser() {
 		// Networking.
 		// Keep in sync with `rpc_annotation()` and `SceneRPCInterface::_parse_rpc_config()`.
 		register_annotation(MethodInfo("@rpc", PropertyInfo(Variant::STRING, "mode"), PropertyInfo(Variant::STRING, "sync"), PropertyInfo(Variant::STRING, "transfer_mode"), PropertyInfo(Variant::INT, "transfer_channel")), AnnotationInfo::FUNCTION, &GDScriptParser::rpc_annotation, varray("authority", "call_remote", "reliable", 0));
+		register_annotation(MethodInfo("@native"), AnnotationInfo::FUNCTION, &GDScriptParser::native_annotation);
 	}
 
 #ifdef DEBUG_ENABLED
@@ -5323,6 +5324,17 @@ bool GDScriptParser::rpc_annotation(AnnotationNode *p_annotation, Node *p_target
 		}
 	}
 	function->rpc_config = rpc_config;
+	return true;
+}
+
+bool GDScriptParser::native_annotation(AnnotationNode *p_annotation, Node *p_target, ClassNode *p_class) {
+	ERR_FAIL_COND_V_MSG(p_target->type != Node::FUNCTION, false, R"("@native" annotation can only be applied to functions.)");
+	FunctionNode *function = static_cast<FunctionNode *>(p_target);
+	if (!function->is_static) {
+		push_error(R"("@native" annotation currently requires a static function.)", p_annotation);
+		return false;
+	}
+	function->is_native = true;
 	return true;
 }
 

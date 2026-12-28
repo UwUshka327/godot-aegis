@@ -362,6 +362,8 @@ private:
 	int _vararg_index = -1;
 	int _stack_size = 0;
 	int _instruction_args_size = 0;
+	std::shared_ptr<std::atomic<void *>> _native_fn = std::make_shared<std::atomic<void *>>(nullptr);
+	void *_native_lib = nullptr;
 
 	SelfList<GDScriptFunction> function_list{ this };
 	mutable Variant nil;

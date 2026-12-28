@@ -35,6 +35,7 @@
 #include "gdscript_byte_codegen.h"
 #include "gdscript_cache.h"
 #include "gdscript_utility_functions.h"
+#include "_aegis/aegis_native_jit.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -2535,6 +2536,21 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 	}
 
 	gd_function->method_info = method_info;
+
+	if (p_func && p_func->is_native) {
+		AegisNativeJIT::CompiledUnit unit;
+		String native_err;
+		const String script_path = p_script ? p_script->get_path() : String();
+		const GDScriptParser::ClassNode *owner_cls = parser ? parser->get_tree() : nullptr;
+		if (AegisNativeJIT::compile_function(p_func, owner_cls, script_path, gd_function->_native_fn, unit, &native_err)) {
+			if (unit.fn) {
+				gd_function->_native_fn->store(reinterpret_cast<void *>(unit.fn), std::memory_order_release);
+				gd_function->_native_lib = unit.lib_handle;
+			}
+		} else {
+			WARN_PRINT(vformat(TTR("@native fallback to GDScriptVM in '%s': %s"), String(func_name), native_err));
+		}
+	}
 
 	if (!is_implicit_initializer && !is_implicit_ready && !p_for_lambda) {
 		p_script->member_functions[func_name] = gd_function;

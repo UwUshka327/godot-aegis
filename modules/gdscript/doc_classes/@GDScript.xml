@@ -775,6 +775,22 @@
 				[b]Note:[/b] Unlike most other annotations, the argument of the [annotation @icon] annotation must be a string literal (constant expressions are not supported).
 			</description>
 		</annotation>
+		<annotation name="@native">
+			<return type="void" />
+			<description>
+				Compiles the following strictly typed [code]static func[/code] ahead of time into a native shared library cached under [code]res://.godot/aegis_native/[/code] and copied to [code]res://aegis_native/bin/[/code] using the system C++ compiler ([code]cl.exe[/code] on Windows via [code]vswhere.exe[/code], or [code]c++[/code] on Linux/macOS). Exported builds load precompiled libraries from [code]aegis_native/bin/[/code] next to the executable or from [code]res://aegis_native/bin/[/code] without requiring a compiler on the player's machine.
+				Parameters must have explicit [int], [float], [bool], [Vector2], [Vector3], [PackedInt32Array], [PackedInt64Array], [PackedFloat32Array], [PackedFloat64Array], [PackedVector2Array], or [PackedVector3Array] types without default values or varargs, and the return type must be [int], [float], [bool], [Vector2], [Vector3], or [code]void[/code]. Supported body constructs include typed and inferred ([code]:=[/code]) local variables, arithmetic, bitwise, ternary, and comparison operators, [code]if[/code]/[code]else[/code], [code]while[/code], [code]for ... in range(...)[/code], [code]break[/code], [code]continue[/code], [code]return[/code], vector methods ([code]length[/code], [code]length_squared[/code], [code]normalized[/code], [code]dot[/code], [code]cross[/code], [code]distance_to[/code]), peer [code]@native[/code] calls, and math helpers ([code]sin[/code], [code]cos[/code], [code]sqrt[/code], [code]floor[/code], [code]ceil[/code], [code]round[/code], [code]abs[/code], [code]pow[/code], [code]atan2[/code], [code]min[/code], [code]max[/code], [code]clamp[/code], [code]lerp[/code]).
+				[codeblock]
+				@native
+				static func sum_loop(n: int) -> int:
+					var acc: int = 0
+					for i in range(n):
+						acc += i
+					return acc
+				[/codeblock]
+				[b]Note:[/b] If no C++ compiler or prebuilt library is available, or if the function uses unsupported features, a warning is logged and execution transparently falls back to the regular GDScript VM.
+			</description>
+		</annotation>
 		<annotation name="@onready">
 			<return type="void" />
 			<description>

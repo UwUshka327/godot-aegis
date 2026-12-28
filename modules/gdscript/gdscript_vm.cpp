@@ -459,6 +459,93 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 	OPCODES_TABLE;
 
+	using NativeEntryFn = void (*)(const void *, void *);
+	NativeEntryFn active_native_fn = _native_fn ? reinterpret_cast<NativeEntryFn>(_native_fn->load(std::memory_order_acquire)) : nullptr;
+	if (unlikely(active_native_fn != nullptr && !p_state && p_argcount == _argument_count)) {
+		r_err.error = Callable::CallError::CALL_OK;
+		struct NativeVec2 {
+			double x;
+			double y;
+		};
+		struct NativeVec3 {
+			double x;
+			double y;
+			double z;
+		};
+		struct NativeSlice {
+			void *ptr;
+			int64_t size;
+		};
+		union NativeVal {
+			int64_t i;
+			double f;
+			uint8_t b;
+			NativeVec2 v2;
+			NativeVec3 v3;
+			NativeSlice sl;
+		};
+		NativeVal *nargs = _argument_count > 0 ? (NativeVal *)alloca(sizeof(NativeVal) * _argument_count) : nullptr;
+		bool args_ok = true;
+		for (int i = 0; i < _argument_count; i++) {
+			const Variant::Type expected = argument_types[i].builtin_type;
+			const Variant::Type got = p_args[i]->get_type();
+			if (expected == Variant::INT && got == Variant::INT) {
+				nargs[i].i = *VariantInternal::get_int(p_args[i]);
+			} else if (expected == Variant::FLOAT && got == Variant::FLOAT) {
+				nargs[i].f = *VariantInternal::get_float(p_args[i]);
+			} else if (expected == Variant::FLOAT && got == Variant::INT) {
+				nargs[i].f = static_cast<double>(*VariantInternal::get_int(p_args[i]));
+			} else if (expected == Variant::BOOL && got == Variant::BOOL) {
+				nargs[i].b = *VariantInternal::get_bool(p_args[i]) ? 1 : 0;
+			} else if (expected == Variant::VECTOR2 && got == Variant::VECTOR2) {
+				const Vector2 *v = VariantInternal::get_vector2(p_args[i]);
+				nargs[i].v2 = { double(v->x), double(v->y) };
+			} else if (expected == Variant::VECTOR3 && got == Variant::VECTOR3) {
+				const Vector3 *v = VariantInternal::get_vector3(p_args[i]);
+				nargs[i].v3 = { double(v->x), double(v->y), double(v->z) };
+			} else if (expected == Variant::PACKED_INT32_ARRAY && got == Variant::PACKED_INT32_ARRAY) {
+				Vector<int32_t> *arr = VariantInternal::get_int32_array(const_cast<Variant *>(p_args[i]));
+				nargs[i].sl = { arr->ptrw(), arr->size() };
+			} else if (expected == Variant::PACKED_INT64_ARRAY && got == Variant::PACKED_INT64_ARRAY) {
+				Vector<int64_t> *arr = VariantInternal::get_int64_array(const_cast<Variant *>(p_args[i]));
+				nargs[i].sl = { arr->ptrw(), arr->size() };
+			} else if (expected == Variant::PACKED_FLOAT32_ARRAY && got == Variant::PACKED_FLOAT32_ARRAY) {
+				Vector<float> *arr = VariantInternal::get_float32_array(const_cast<Variant *>(p_args[i]));
+				nargs[i].sl = { arr->ptrw(), arr->size() };
+			} else if (expected == Variant::PACKED_FLOAT64_ARRAY && got == Variant::PACKED_FLOAT64_ARRAY) {
+				Vector<double> *arr = VariantInternal::get_float64_array(const_cast<Variant *>(p_args[i]));
+				nargs[i].sl = { arr->ptrw(), arr->size() };
+			} else if (expected == Variant::PACKED_VECTOR2_ARRAY && got == Variant::PACKED_VECTOR2_ARRAY) {
+				Vector<Vector2> *arr = VariantInternal::get_vector2_array(const_cast<Variant *>(p_args[i]));
+				nargs[i].sl = { arr->ptrw(), arr->size() };
+			} else if (expected == Variant::PACKED_VECTOR3_ARRAY && got == Variant::PACKED_VECTOR3_ARRAY) {
+				Vector<Vector3> *arr = VariantInternal::get_vector3_array(const_cast<Variant *>(p_args[i]));
+				nargs[i].sl = { arr->ptrw(), arr->size() };
+			} else {
+				args_ok = false;
+				break;
+			}
+		}
+		if (likely(args_ok)) {
+			NativeVal nret = {};
+			active_native_fn(nargs, &nret);
+			switch (return_type.builtin_type) {
+				case Variant::INT:
+					return Variant(nret.i);
+				case Variant::FLOAT:
+					return Variant(nret.f);
+				case Variant::BOOL:
+					return Variant(nret.b != 0);
+				case Variant::VECTOR2:
+					return Variant(Vector2(real_t(nret.v2.x), real_t(nret.v2.y)));
+				case Variant::VECTOR3:
+					return Variant(Vector3(real_t(nret.v3.x), real_t(nret.v3.y), real_t(nret.v3.z)));
+				default:
+					return Variant();
+			}
+		}
+	}
+
 	if (!_code_ptr) {
 		return GDScriptHelper::construct_empty_value_for_data_type(return_type);
 	}
