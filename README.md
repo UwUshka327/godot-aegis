@@ -41,6 +41,8 @@ All numbers below come from `_aegis/aegis_bench_suite.gd` running on the same ma
 | `gdscript_hot_loop` | 1.96 ms (509.5 FPS) | **1.84 ms** (543.5 FPS) | **-6.2%** | 480.0 → **505.3** | 0.16 → **0.14** | 0.08 → 0.08 |
 | `scene_tree_spawn` | 2.68 ms (372.5 FPS) | 2.69 ms (372.0 FPS) | +0.1% | 320.1 → **333.0** | 0.16 → 0.17 | 0.20 → 0.21 |
 
+*Expect about 0.01–0.03 ms of run-to-run jitter, so the +0.1% on scene_tree_spawn is just noise.*
+
 <details>
 <summary><b>Draw calls & objects count (Vanilla → Aegis)</b></summary>
 
@@ -60,13 +62,11 @@ All numbers below come from `_aegis/aegis_bench_suite.gd` running on the same ma
 
 ## How Testing Works
 
-1. Attach `tools/aegis_bench_suite.gd` to a root `Node3D` in a blank test scene and run it with `VSync` disabled and the Visual Profiler closed.
+1. Attach `_aegis/aegis_bench_suite.gd` to a root `Node3D` in an empty scene, turn off `VSync`, and hit run.
 2. The suite executes 7 deterministic scenarios back-to-back (`static_shadows`, `dynamic_lights`, `spot_heavy`, `alpha_overdraw`, `physics_3d`, `gdscript_hot_loop`, and `scene_tree_spawn`). Every animated light, mesh, and camera angle is driven strictly by the frame index rather than `delta` so trajectories match across different frame rates.
 3. Each scenario runs `120` warmup frames followed by `5` passes of `240` measured frames. Render thread timings (`rCPU`, `rGPU`) are sampled every `30` frames instead of every frame to avoid forcing per-frame `RenderingServer` thread synchronization.
 4. After each test, the script computes the arithmetic mean frame time, `1% low` FPS, average `rCPU` / `rGPU`, and `physics_query_ms`, appends the row to `user://aegis_bench_suite.csv`, and compares it strictly against prior rows matching the same `test_id`, `renderer`, and run `mode` (`debugger` vs `clean`).
-5. Shadow-bound changes are verified visually using `tools/spot_shadow_check.gd` to ensure casters remain shadowed all the way to the spotlight cone boundary. Changes that fail to improve frame time or regress `1% low` FPS are reverted.
-
-An inaccuracy of 0.01–0.03 ms in the calculation is possible due to noise.
+5. When touching spotlight shadows, eyeball the cone edges to make sure casters don't clip out early. If a change doesn't speed things up or dips `1% low` FPS, revert it.
 
 ## Optimizations
 
