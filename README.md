@@ -29,32 +29,33 @@
 All numbers below come from `_aegis/aegis_bench_suite.gd` running on the same machine and settings (`Forward+`, `debugger` mode, `VSync` disabled, `max_positional_lights = 0`, `NVIDIA GeForce GTX 1660 SUPER`, Vulkan 1.4.341), comparing base Godot (`656c88bb4`) against Aegis Engine (`c3f6b5ae5`).
 
 > [!TIP]
-> **Key highlights:** `spot_heavy` frame time reduced by **76.8%** (53.7 → **231.2 FPS**), `dynamic_lights` by **50.0%** (56.4 → **112.9 FPS**), and `gdscript_hot_loop` by **16.2%** (476.6 → **568.4 FPS**).
+> **Key highlights:** `spot_heavy` frame time reduced by **76.0%** (56.6 → **235.4 FPS**), `dynamic_lights` by **48.3%** (58.8 → **113.6 FPS**), and `gdscript_hot_loop` by **6.2%** (509.5 → **543.5 FPS**).
 
 | Test | Vanilla `656c88bb4` | Aegis (current) | Delta (`mean`) | `1% low` (FPS) | `rCPU` (ms) | `rGPU` (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `static_shadows` | 1.42 ms (705.7 FPS) | **1.22 ms** (818.3 FPS) | **-13.8%** | 647.2 → **712.9** | 0.96 → **0.84** | 0.39 → **0.34** |
-| `dynamic_lights` | 17.73 ms (56.4 FPS) | **8.86 ms** (112.9 FPS) | **-50.0%** | 49.3 → **92.0** | 9.85 → **5.34** | 3.94 → **2.61** |
-| `spot_heavy` | 18.61 ms (53.7 FPS) | **4.33 ms** (231.2 FPS) | **-76.8%** | 45.4 → **212.6** | 8.62 → **3.32** | 2.06 → **0.87** |
-| `alpha_overdraw` | 2.26 ms (442.8 FPS) | **1.85 ms** (539.4 FPS) | **-17.9%** | 415.9 → **521.7** | 0.25 → **0.23** | 1.68 → **1.32** |
-| `physics_3d` | 0.83 ms (1199.9 FPS) | **0.75 ms** (1326.0 FPS) | **-9.5%** | 720.0 → 720.0 | 0.30 → **0.25** | 0.10 → **0.09** |
-| `gdscript_hot_loop` | 2.10 ms (476.6 FPS) | **1.76 ms** (568.4 FPS) | **-16.2%** | 432.0 → **540.0** | 0.16 → **0.14** | 0.06 → **0.05** |
-| `scene_tree_spawn` | 2.10 ms (476.7 FPS) | **1.98 ms** (505.5 FPS) | **-5.7%** | 406.3 → **480.0** | 0.17 → **0.14** | 0.09 → 0.12 |
+| `static_shadows` | 1.34 ms (745.3 FPS) | **1.29 ms** (776.7 FPS) | **-4.0%** | 697.3 → **720.0** | 0.98 → **0.84** | 0.56 → 0.57 |
+| `dynamic_lights` | 17.01 ms (58.8 FPS) | **8.80 ms** (113.6 FPS) | **-48.3%** | 50.5 → **96.1** | 9.44 → **5.27** | 4.02 → **2.36** |
+| `spot_heavy` | 17.66 ms (56.6 FPS) | **4.25 ms** (235.4 FPS) | **-76.0%** | 47.9 → **209.5** | 8.26 → **3.28** | 4.30 → **0.90** |
+| `alpha_overdraw` | 3.94 ms (254.0 FPS) | **3.89 ms** (256.9 FPS) | **-1.2%** | 240.0 → 240.0 | 0.23 → 0.23 | 3.29 → **3.26** |
+| `physics_3d` | 0.90 ms (1115.8 FPS) | **0.88 ms** (1142.7 FPS) | **-2.4%** | 720.0 → 720.0 | 0.26 → **0.24** | 0.16 → 0.16 |
+| `gdscript_hot_loop` | 1.96 ms (509.5 FPS) | **1.84 ms** (543.5 FPS) | **-6.2%** | 480.0 → **505.3** | 0.16 → **0.14** | 0.08 → 0.08 |
+| `scene_tree_spawn` | 2.68 ms (372.5 FPS) | 2.69 ms (372.0 FPS) | +0.1% | 320.1 → **333.0** | 0.16 → 0.17 | 0.20 → 0.21 |
 
 <details>
 <summary><b>Draw calls & objects count (Vanilla → Aegis)</b></summary>
 
 | Test | `draws` | `objs` |
 | :--- | :---: | :---: |
-| `static_shadows` | 1.6 → 1.6 | 1854.5 → 1853.2 |
-| `dynamic_lights` | 156.1 → **144.2** | 7446.3 → **6859.5** |
-| `spot_heavy` | 53.9 → **46.2** | 9220.2 → **5524.2** |
+| `static_shadows` | 1.6 → 1.6 | 1854.3 → 1853.5 |
+| `dynamic_lights` | 156.0 → **143.5** | 7440.7 → **6830.6** |
+| `spot_heavy` | 54.0 → **46.0** | 9241.9 → **5497.7** |
 | `alpha_overdraw` | 48.0 → 48.0 | 48.0 → 48.0 |
 | `physics_3d` | 1.0 → 1.0 | 320.0 → 320.0 |
 | `gdscript_hot_loop` | 0.0 → 0.0 | 0.0 → 0.0 |
 | `scene_tree_spawn` | 0.0 → 0.0 | 0.0 → 0.0 |
 
 </details>
+
 
 
 ## How Testing Works
@@ -64,6 +65,8 @@ All numbers below come from `_aegis/aegis_bench_suite.gd` running on the same ma
 3. Each scenario runs `120` warmup frames followed by `5` passes of `240` measured frames. Render thread timings (`rCPU`, `rGPU`) are sampled every `30` frames instead of every frame to avoid forcing per-frame `RenderingServer` thread synchronization.
 4. After each test, the script computes the arithmetic mean frame time, `1% low` FPS, average `rCPU` / `rGPU`, and `physics_query_ms`, appends the row to `user://aegis_bench_suite.csv`, and compares it strictly against prior rows matching the same `test_id`, `renderer`, and run `mode` (`debugger` vs `clean`).
 5. Shadow-bound changes are verified visually using `tools/spot_shadow_check.gd` to ensure casters remain shadowed all the way to the spotlight cone boundary. Changes that fail to improve frame time or regress `1% low` FPS are reverted.
+
+An inaccuracy of 0.01–0.03 ms in the calculation is possible due to noise.
 
 ## Optimizations
 
