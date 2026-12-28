@@ -7,6 +7,7 @@ extends Node3D
 @export var pass_count: int = 5
 @export var history_to_print: int = 3
 @export var log_path: String = "user://aegis_bench_suite.csv"
+@export var target_resolution: Vector2i = Vector2i(1280, 720)
 
 const TESTS: Array[String] = [
 	"static_shadows",
@@ -18,11 +19,12 @@ const TESTS: Array[String] = [
 	"scene_tree_spawn",
 ]
 
-const CSV_HEADER: String = "timestamp,label,test_id,renderer,mode,avg_ms,avg_fps,low_1pct_fps,render_cpu_ms,render_gpu_ms,physics_query_ms,draw_calls,objects"
+const CSV_HEADER: String = "timestamp,label,test_id,renderer,mode,resolution,avg_ms,avg_fps,low_1pct_fps,render_cpu_ms,render_gpu_ms,physics_query_ms,draw_calls,objects"
 
 var _vp_rid: RID
 var _renderer_name: String = "unknown"
 var _run_mode: String = "clean"
+var _res_str: String = "1280x720"
 var _history: Array[Dictionary] = []
 
 var _test_idx: int = 0
@@ -71,17 +73,29 @@ var _measured_frames_total: int = 0
 
 func _ready() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	Engine.max_fps = 0
+
+	var win := get_window()
+	win.mode = Window.MODE_WINDOWED
+	win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	win.content_scale_factor = 1.0
+	win.size = target_resolution
+	var screen_rect := DisplayServer.screen_get_usable_rect(win.current_screen)
+	win.position = screen_rect.position + (screen_rect.size - target_resolution) / 2
+
 	_vp_rid = get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(_vp_rid, true)
 
 	_renderer_name = str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "unknown"))
 	_run_mode = "debugger" if EngineDebugger.is_active() else "clean"
-	_history = _load_matching_history(_renderer_name, _run_mode)
+	var actual_res: Vector2i = get_viewport().get_visible_rect().size
+	_res_str = "%dx%d" % [actual_res.x, actual_res.y]
+	_history = _load_matching_history(_renderer_name, _run_mode, _res_str)
 
 	_frame_times_ms.resize(measure_frames)
 
-	print("[AEGIS SUITE] Start label=%s renderer=%s mode=%s tests=%d passes=%d frames=%d" % [
-		run_label, _renderer_name, _run_mode, TESTS.size(), pass_count, measure_frames
+	print("[AEGIS SUITE] Start label=%s renderer=%s mode=%s res=%s tests=%d passes=%d frames=%d" % [
+		run_label, _renderer_name, _run_mode, _res_str, TESTS.size(), pass_count, measure_frames
 	])
 	_begin_test(TESTS[0])
 
@@ -620,7 +634,7 @@ func _finish_current_test(test_id: String) -> void:
 				test_id, i + 1, r["timestamp"], r["label"], r["avg_ms"], r["avg_fps"], r["physics_query_ms"]
 			])
 	else:
-		print("[AEGIS DIFF] test=%s: first saved run for (%s | %s)" % [test_id, _renderer_name, _run_mode])
+		print("[AEGIS DIFF] test=%s: first saved run for (%s | %s | %s)" % [test_id, _renderer_name, _run_mode, _res_str])
 
 	_history.append({
 		"timestamp": stamp,
@@ -628,6 +642,7 @@ func _finish_current_test(test_id: String) -> void:
 		"test_id": test_id,
 		"renderer": _renderer_name,
 		"mode": _run_mode,
+		"resolution": _res_str,
 		"avg_ms": mean_ms,
 		"avg_fps": mean_fps,
 		"physics_query_ms": mean_phys,
@@ -651,28 +666,29 @@ func _append_csv_row(stamp: String, test_id: String, mean_ms: float, mean_fps: f
 		f.seek_end()
 	else:
 		f.store_line(CSV_HEADER)
-	f.store_line("%s,%s,%s,%s,%s,%.4f,%.2f,%.2f,%.4f,%.4f,%.4f,%.1f,%.1f" % [
-		stamp, run_label, test_id, _renderer_name, _run_mode,
+	f.store_line("%s,%s,%s,%s,%s,%s,%.4f,%.2f,%.2f,%.4f,%.4f,%.4f,%.1f,%.1f" % [
+		stamp, run_label, test_id, _renderer_name, _run_mode, _res_str,
 		mean_ms, mean_fps, mean_low1, mean_cpu, mean_gpu, mean_phys, avg_draws, avg_objs
 	])
 	f.close()
 
-func _load_matching_history(target_renderer: String, target_mode: String) -> Array[Dictionary]:
+func _load_matching_history(target_renderer: String, target_mode: String, target_res: String) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if not FileAccess.file_exists(log_path):
 		return out
 	var lines := FileAccess.get_file_as_string(log_path).strip_edges().split("\n")
 	for i in range(1, lines.size()):
 		var cols := lines[i].split(",")
-		if cols.size() >= 13 and cols[3] == target_renderer and cols[4] == target_mode:
+		if cols.size() >= 14 and cols[3] == target_renderer and cols[4] == target_mode and cols[5] == target_res:
 			out.append({
 				"timestamp": cols[0],
 				"label": cols[1],
 				"test_id": cols[2],
 				"renderer": cols[3],
 				"mode": cols[4],
-				"avg_ms": cols[5].to_float(),
-				"avg_fps": cols[6].to_float(),
-				"physics_query_ms": cols[10].to_float(),
+				"resolution": cols[5],
+				"avg_ms": cols[6].to_float(),
+				"avg_fps": cols[7].to_float(),
+				"physics_query_ms": cols[11].to_float(),
 			})
 	return out
