@@ -114,6 +114,18 @@ void Node3D::_propagate_transform_changed(Node3D *p_origin) {
 		return;
 	}
 
+	constexpr uint32_t GLOBAL_DIRTY_MASK = DIRTY_GLOBAL_TRANSFORM | DIRTY_GLOBAL_INTERPOLATED_TRANSFORM;
+	if (data.node3d_children.is_empty() && (_read_dirty_mask() & GLOBAL_DIRTY_MASK) == GLOBAL_DIRTY_MASK) {
+#ifdef TOOLS_ENABLED
+		const bool needs_list = (!data.gizmos.is_empty() || data.notify_transform) && !data.ignore_notification;
+#else
+		const bool needs_list = data.notify_transform && !data.ignore_notification;
+#endif
+		if (!needs_list || xform_change.in_list()) {
+			return;
+		}
+	}
+
 	for (uint32_t n = 0; n < data.node3d_children.size(); n++) {
 		Node3D *s = data.node3d_children[n];
 

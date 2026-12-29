@@ -201,12 +201,18 @@ void SceneTree::remove_from_group(const StringName &p_group, Node *p_node) {
 void SceneTree::flush_transform_notifications() {
 	_THREAD_SAFE_METHOD_
 
-	SelfList<Node> *n = xform_change_list.first();
-	while (n) {
-		Node *node = n->self();
-		SelfList<Node> *nx = n->next();
+	if (xform_change_list.first() == nullptr) {
+		return;
+	}
+
+	SelfList<Node>::List local_list;
+	while (SelfList<Node> *n = xform_change_list.first()) {
 		xform_change_list.remove(n);
-		n = nx;
+		local_list.add(n);
+	}
+	while (SelfList<Node> *n = local_list.first()) {
+		Node *node = n->self();
+		local_list.remove(n);
 		node->notification(NOTIFICATION_TRANSFORM_CHANGED);
 	}
 }

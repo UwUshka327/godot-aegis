@@ -45,10 +45,108 @@
 
 #define PADDING_REF_SIZE 1024.0
 
+namespace {
+struct SharedPrimitiveEntry {
+	RID rid;
+	AABB aabb;
+	int array_len = 0;
+	int index_array_len = 0;
+	uint32_t ref_count = 0;
+};
+
+static Mutex shared_primitive_mutex;
+static HashMap<uint64_t, SharedPrimitiveEntry> shared_primitive_cache;
+static HashMap<uint64_t, Vector<uint8_t>> shared_primitive_keys;
+
+_FORCE_INLINE_ uint32_t _float_to_canonical_bits(float p_val) {
+	const float normalized = (p_val == 0.0f) ? 0.0f : p_val;
+	uint32_t bits = 0;
+	memcpy(&bits, &normalized, sizeof(uint32_t));
+	return bits;
+}
+} // namespace
+
+void PrimitiveMesh::_detach_shared_mesh() const {
+	if (!using_shared_mesh) {
+		return;
+	}
+	MutexLock lock(shared_primitive_mutex);
+	HashMap<uint64_t, SharedPrimitiveEntry>::Iterator E = shared_primitive_cache.find(shared_mesh_key_hash);
+	if (E) {
+		E->value.ref_count--;
+		if (E->value.ref_count == 0) {
+			if (RenderingServer::get_singleton() && E->value.rid.is_valid()) {
+				RenderingServer::get_singleton()->free_rid(E->value.rid);
+			}
+			shared_primitive_cache.remove(E);
+			shared_primitive_keys.erase(shared_mesh_key_hash);
+		}
+	}
+	using_shared_mesh = false;
+	shared_mesh_key_hash = 0;
+	const_cast<PrimitiveMesh *>(this)->mesh = RID();
+}
+
 /**
   PrimitiveMesh
 */
 void PrimitiveMesh::_update() const {
+	Vector<uint8_t> shared_key;
+	const bool can_share = material.is_null() && custom_aabb == AABB() && !GDVIRTUAL_IS_OVERRIDDEN(_create_mesh_array) && _get_shared_mesh_key(shared_key);
+	const uint64_t key_hash = can_share ? hash_murmur3_buffer(shared_key.ptr(), shared_key.size()) : 0;
+
+	if (can_share) {
+		if (using_shared_mesh && shared_mesh_key_hash == key_hash && mesh.is_valid()) {
+			pending_request = false;
+			return;
+		}
+
+		bool found_shared = false;
+		RID new_rid;
+		AABB new_aabb;
+		int new_array_len = 0;
+		int new_index_len = 0;
+		{
+			MutexLock lock(shared_primitive_mutex);
+			HashMap<uint64_t, SharedPrimitiveEntry>::Iterator E = shared_primitive_cache.find(key_hash);
+			const Vector<uint8_t> *existing_key = shared_primitive_keys.getptr(key_hash);
+			if (E && existing_key && *existing_key == shared_key) {
+				E->value.ref_count++;
+				new_rid = E->value.rid;
+				new_aabb = E->value.aabb;
+				new_array_len = E->value.array_len;
+				new_index_len = E->value.index_array_len;
+				found_shared = true;
+			}
+		}
+
+		if (found_shared) {
+			if (using_shared_mesh) {
+				_detach_shared_mesh();
+			} else if (mesh.is_valid()) {
+				RenderingServer::get_singleton()->free_rid(mesh);
+			}
+
+			const_cast<PrimitiveMesh *>(this)->mesh = new_rid;
+			using_shared_mesh = true;
+			shared_mesh_key_hash = key_hash;
+			aabb = new_aabb;
+			array_len = new_array_len;
+			index_array_len = new_index_len;
+			pending_request = false;
+			clear_cache();
+			const_cast<PrimitiveMesh *>(this)->emit_changed();
+			return;
+		}
+	}
+
+	if (using_shared_mesh) {
+		_detach_shared_mesh();
+	}
+	if (mesh.is_null()) {
+		const_cast<PrimitiveMesh *>(this)->mesh = RenderingServer::get_singleton()->mesh_create();
+	}
+
 	Array arr;
 	if (GDVIRTUAL_CALL(_create_mesh_array, arr)) {
 		ERR_FAIL_COND_MSG(arr.size() != RSE::ARRAY_MAX, "_create_mesh_array must return an array of Mesh.ARRAY_MAX elements.");
@@ -130,6 +228,22 @@ void PrimitiveMesh::_update() const {
 	RenderingServer::get_singleton()->mesh_surface_set_material(mesh, 0, material.is_null() ? RID() : material->get_rid());
 
 	pending_request = false;
+
+	if (can_share && material.is_null() && custom_aabb == AABB()) {
+		MutexLock lock(shared_primitive_mutex);
+		if (!shared_primitive_cache.has(key_hash)) {
+			SharedPrimitiveEntry entry;
+			entry.rid = mesh;
+			entry.aabb = aabb;
+			entry.array_len = array_len;
+			entry.index_array_len = index_array_len;
+			entry.ref_count = 1;
+			shared_primitive_cache.insert(key_hash, entry);
+			shared_primitive_keys.insert(key_hash, shared_key);
+			using_shared_mesh = true;
+			shared_mesh_key_hash = key_hash;
+		}
+	}
 
 	clear_cache();
 
@@ -273,8 +387,11 @@ void PrimitiveMesh::set_material(const Ref<Material> &p_material) {
 	}
 	material = p_material;
 	if (!pending_request) {
-		// just apply it, else it'll happen when _update is called.
-		RenderingServer::get_singleton()->mesh_surface_set_material(mesh, 0, material.is_null() ? RID() : material->get_rid());
+		if (using_shared_mesh) {
+			_update();
+		} else {
+			RenderingServer::get_singleton()->mesh_surface_set_material(mesh, 0, material.is_null() ? RID() : material->get_rid());
+		}
 		notify_property_list_changed();
 		emit_changed();
 	}
@@ -293,7 +410,11 @@ void PrimitiveMesh::set_custom_aabb(const AABB &p_custom) {
 		return;
 	}
 	custom_aabb = p_custom;
-	RS::get_singleton()->mesh_set_custom_aabb(mesh, custom_aabb);
+	if (using_shared_mesh && !pending_request) {
+		_update();
+	} else if (mesh.is_valid()) {
+		RS::get_singleton()->mesh_set_custom_aabb(mesh, custom_aabb);
+	}
 	emit_changed();
 }
 
@@ -365,7 +486,6 @@ void PrimitiveMesh::_on_settings_changed() {
 
 PrimitiveMesh::PrimitiveMesh() {
 	ERR_FAIL_NULL(RenderingServer::get_singleton());
-	mesh = RenderingServer::get_singleton()->mesh_create();
 
 	ERR_FAIL_NULL(ProjectSettings::get_singleton());
 	texel_size = float(GLOBAL_GET_CACHED(float, "rendering/lightmapping/primitive_meshes/texel_size"));
@@ -377,12 +497,16 @@ PrimitiveMesh::PrimitiveMesh() {
 }
 
 PrimitiveMesh::~PrimitiveMesh() {
-	ERR_FAIL_NULL(RenderingServer::get_singleton());
-	RenderingServer::get_singleton()->free_rid(mesh);
+	if (using_shared_mesh) {
+		_detach_shared_mesh();
+	} else if (mesh.is_valid() && RenderingServer::get_singleton()) {
+		RenderingServer::get_singleton()->free_rid(mesh);
+	}
 
-	ERR_FAIL_NULL(ProjectSettings::get_singleton());
-	ProjectSettings *project_settings = ProjectSettings::get_singleton();
-	project_settings->disconnect("settings_changed", callable_mp(this, &PrimitiveMesh::_on_settings_changed));
+	if (ProjectSettings::get_singleton()) {
+		ProjectSettings *project_settings = ProjectSettings::get_singleton();
+		project_settings->disconnect("settings_changed", callable_mp(this, &PrimitiveMesh::_on_settings_changed));
+	}
 }
 
 /**
@@ -403,6 +527,35 @@ void CapsuleMesh::_update_lightmap_size() {
 
 		set_lightmap_size_hint(_lightmap_size_hint);
 	}
+}
+
+bool CapsuleMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
+	struct KeyData {
+		uint32_t kind;
+		uint32_t radius_bits;
+		uint32_t height_bits;
+		int32_t radial_segments;
+		int32_t rings;
+		uint8_t flip_faces;
+		uint8_t add_uv2;
+		uint8_t pad[2];
+		uint32_t uv2_padding_bits;
+		uint32_t texel_size_bits;
+	} key = {};
+
+	key.kind = 2;
+	key.radius_bits = _float_to_canonical_bits(radius);
+	key.height_bits = _float_to_canonical_bits(height);
+	key.radial_segments = radial_segments;
+	key.rings = rings;
+	key.flip_faces = get_flip_faces() ? 1 : 0;
+	key.add_uv2 = get_add_uv2() ? 1 : 0;
+	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
+	key.texel_size_bits = _float_to_canonical_bits(texel_size);
+
+	r_key.resize(sizeof(KeyData));
+	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
+	return true;
 }
 
 void CapsuleMesh::_create_mesh_array(Array &p_arr) const {
@@ -713,6 +866,39 @@ void BoxMesh::_update_lightmap_size() {
 
 		set_lightmap_size_hint(_lightmap_size_hint);
 	}
+}
+
+bool BoxMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
+	struct KeyData {
+		uint32_t kind;
+		uint32_t size_x_bits;
+		uint32_t size_y_bits;
+		uint32_t size_z_bits;
+		int32_t subdivide_w;
+		int32_t subdivide_h;
+		int32_t subdivide_d;
+		uint8_t flip_faces;
+		uint8_t add_uv2;
+		uint8_t pad[2];
+		uint32_t uv2_padding_bits;
+		uint32_t texel_size_bits;
+	} key = {};
+
+	key.kind = 3;
+	key.size_x_bits = _float_to_canonical_bits(size.x);
+	key.size_y_bits = _float_to_canonical_bits(size.y);
+	key.size_z_bits = _float_to_canonical_bits(size.z);
+	key.subdivide_w = subdivide_w;
+	key.subdivide_h = subdivide_h;
+	key.subdivide_d = subdivide_d;
+	key.flip_faces = get_flip_faces() ? 1 : 0;
+	key.add_uv2 = get_add_uv2() ? 1 : 0;
+	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
+	key.texel_size_bits = _float_to_canonical_bits(texel_size);
+
+	r_key.resize(sizeof(KeyData));
+	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
+	return true;
 }
 
 void BoxMesh::_create_mesh_array(Array &p_arr) const {
@@ -1063,6 +1249,40 @@ void CylinderMesh::_update_lightmap_size() {
 
 		set_lightmap_size_hint(_lightmap_size_hint);
 	}
+}
+
+bool CylinderMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
+	struct KeyData {
+		uint32_t kind;
+		uint32_t top_radius_bits;
+		uint32_t bottom_radius_bits;
+		uint32_t height_bits;
+		int32_t radial_segments;
+		int32_t rings;
+		uint8_t cap_top;
+		uint8_t cap_bottom;
+		uint8_t flip_faces;
+		uint8_t add_uv2;
+		uint32_t uv2_padding_bits;
+		uint32_t texel_size_bits;
+	} key = {};
+
+	key.kind = 4;
+	key.top_radius_bits = _float_to_canonical_bits(top_radius);
+	key.bottom_radius_bits = _float_to_canonical_bits(bottom_radius);
+	key.height_bits = _float_to_canonical_bits(height);
+	key.radial_segments = radial_segments;
+	key.rings = rings;
+	key.cap_top = cap_top ? 1 : 0;
+	key.cap_bottom = cap_bottom ? 1 : 0;
+	key.flip_faces = get_flip_faces() ? 1 : 0;
+	key.add_uv2 = get_add_uv2() ? 1 : 0;
+	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
+	key.texel_size_bits = _float_to_canonical_bits(texel_size);
+
+	r_key.resize(sizeof(KeyData));
+	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
+	return true;
 }
 
 void CylinderMesh::_create_mesh_array(Array &p_arr) const {
@@ -1612,6 +1832,41 @@ void PrismMesh::_update_lightmap_size() {
 	}
 }
 
+bool PrismMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
+	struct KeyData {
+		uint32_t kind;
+		uint32_t left_to_right_bits;
+		uint32_t size_x_bits;
+		uint32_t size_y_bits;
+		uint32_t size_z_bits;
+		int32_t subdivide_w;
+		int32_t subdivide_h;
+		int32_t subdivide_d;
+		uint8_t flip_faces;
+		uint8_t add_uv2;
+		uint8_t pad[2];
+		uint32_t uv2_padding_bits;
+		uint32_t texel_size_bits;
+	} key = {};
+
+	key.kind = 5;
+	key.left_to_right_bits = _float_to_canonical_bits(left_to_right);
+	key.size_x_bits = _float_to_canonical_bits(size.x);
+	key.size_y_bits = _float_to_canonical_bits(size.y);
+	key.size_z_bits = _float_to_canonical_bits(size.z);
+	key.subdivide_w = subdivide_w;
+	key.subdivide_h = subdivide_h;
+	key.subdivide_d = subdivide_d;
+	key.flip_faces = get_flip_faces() ? 1 : 0;
+	key.add_uv2 = get_add_uv2() ? 1 : 0;
+	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
+	key.texel_size_bits = _float_to_canonical_bits(texel_size);
+
+	r_key.resize(sizeof(KeyData));
+	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
+	return true;
+}
+
 void PrismMesh::_create_mesh_array(Array &p_arr) const {
 	int i, j, prevrow, thisrow, point;
 	float x, y, z;
@@ -1978,6 +2233,37 @@ void SphereMesh::_update_lightmap_size() {
 	}
 }
 
+bool SphereMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
+	struct KeyData {
+		uint32_t kind;
+		uint32_t radius_bits;
+		uint32_t height_bits;
+		int32_t radial_segments;
+		int32_t rings;
+		uint8_t is_hemisphere;
+		uint8_t flip_faces;
+		uint8_t add_uv2;
+		uint8_t pad;
+		uint32_t uv2_padding_bits;
+		uint32_t texel_size_bits;
+	} key = {};
+
+	key.kind = 1;
+	key.radius_bits = _float_to_canonical_bits(radius);
+	key.height_bits = _float_to_canonical_bits(height);
+	key.radial_segments = radial_segments;
+	key.rings = rings;
+	key.is_hemisphere = is_hemisphere ? 1 : 0;
+	key.flip_faces = get_flip_faces() ? 1 : 0;
+	key.add_uv2 = get_add_uv2() ? 1 : 0;
+	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
+	key.texel_size_bits = _float_to_canonical_bits(texel_size);
+
+	r_key.resize(sizeof(KeyData));
+	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
+	return true;
+}
+
 void SphereMesh::_create_mesh_array(Array &p_arr) const {
 	bool _add_uv2 = get_add_uv2();
 	float _uv2_padding = get_uv2_padding() * texel_size;
@@ -2203,6 +2489,35 @@ void TorusMesh::_update_lightmap_size() {
 
 		set_lightmap_size_hint(_lightmap_size_hint);
 	}
+}
+
+bool TorusMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
+	struct KeyData {
+		uint32_t kind;
+		uint32_t inner_radius_bits;
+		uint32_t outer_radius_bits;
+		int32_t rings;
+		int32_t ring_segments;
+		uint8_t flip_faces;
+		uint8_t add_uv2;
+		uint8_t pad[2];
+		uint32_t uv2_padding_bits;
+		uint32_t texel_size_bits;
+	} key = {};
+
+	key.kind = 6;
+	key.inner_radius_bits = _float_to_canonical_bits(inner_radius);
+	key.outer_radius_bits = _float_to_canonical_bits(outer_radius);
+	key.rings = rings;
+	key.ring_segments = ring_segments;
+	key.flip_faces = get_flip_faces() ? 1 : 0;
+	key.add_uv2 = get_add_uv2() ? 1 : 0;
+	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
+	key.texel_size_bits = _float_to_canonical_bits(texel_size);
+
+	r_key.resize(sizeof(KeyData));
+	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
+	return true;
 }
 
 void TorusMesh::_create_mesh_array(Array &p_arr) const {

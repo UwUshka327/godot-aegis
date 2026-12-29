@@ -47,6 +47,8 @@ class PrimitiveMesh : public Mesh {
 
 private:
 	RID mesh;
+	mutable bool using_shared_mesh = false;
+	mutable uint64_t shared_mesh_key_hash = 0;
 	mutable AABB aabb;
 	AABB custom_aabb;
 
@@ -62,6 +64,7 @@ private:
 	// make sure we do an update after we've finished constructing our object
 	mutable bool pending_request = true;
 	void _update() const;
+	void _detach_shared_mesh() const;
 
 protected:
 	// assume primitive triangles as the type, correct for all but one and it will change this :)
@@ -74,6 +77,7 @@ protected:
 
 	virtual void _create_mesh_array(Array &p_arr) const {}
 	GDVIRTUAL0RC(Array, _create_mesh_array)
+	virtual bool _get_shared_mesh_key(Vector<uint8_t> &r_key) const { return false; }
 
 	Vector2 get_uv2_scale(Vector2 p_margin_scale = Vector2(1.0, 1.0)) const;
 	float get_lightmap_texel_size() const;
@@ -136,6 +140,7 @@ private:
 protected:
 	static void _bind_methods();
 	virtual void _create_mesh_array(Array &p_arr) const override;
+	virtual bool _get_shared_mesh_key(Vector<uint8_t> &r_key) const override;
 
 	virtual void _update_lightmap_size() override;
 
@@ -170,6 +175,7 @@ private:
 protected:
 	static void _bind_methods();
 	virtual void _create_mesh_array(Array &p_arr) const override;
+	virtual bool _get_shared_mesh_key(Vector<uint8_t> &r_key) const override;
 
 	virtual void _update_lightmap_size() override;
 
@@ -208,6 +214,7 @@ private:
 protected:
 	static void _bind_methods();
 	virtual void _create_mesh_array(Array &p_arr) const override;
+	virtual bool _get_shared_mesh_key(Vector<uint8_t> &r_key) const override;
 
 	virtual void _update_lightmap_size() override;
 
@@ -310,6 +317,7 @@ private:
 protected:
 	static void _bind_methods();
 	virtual void _create_mesh_array(Array &p_arr) const override;
+	virtual bool _get_shared_mesh_key(Vector<uint8_t> &r_key) const override;
 
 	virtual void _update_lightmap_size() override;
 
@@ -346,6 +354,7 @@ private:
 protected:
 	static void _bind_methods();
 	virtual void _create_mesh_array(Array &p_arr) const override;
+	virtual bool _get_shared_mesh_key(Vector<uint8_t> &r_key) const override;
 
 	virtual void _update_lightmap_size() override;
 
@@ -383,6 +392,7 @@ private:
 protected:
 	static void _bind_methods();
 	virtual void _create_mesh_array(Array &p_arr) const override;
+	virtual bool _get_shared_mesh_key(Vector<uint8_t> &r_key) const override;
 
 	virtual void _update_lightmap_size() override;
 

@@ -901,8 +901,13 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 	task.gpu_ptr = scene_state.curr_gpu_ptr[p_render_list];
 	task.offset = p_offset;
 
-	for (uint32_t i = 0; i < element_total; i++) {
-		_fill_instance_data_element(i, &task);
+	if (element_total >= 512) {
+		WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RenderForwardClustered::_fill_instance_data_element, &task, element_total, -1, true, SNAME("FillInstanceData"));
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
+	} else {
+		for (uint32_t i = 0; i < element_total; i++) {
+			_fill_instance_data_element(i, &task);
+		}
 	}
 
 	uint32_t repeats = 0;
@@ -960,7 +965,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 
-	if (p_render_list == RENDER_LIST_OPAQUE) {
+	const bool is_opaque_list = (p_render_list == RENDER_LIST_OPAQUE);
+	if (is_opaque_list) {
 		scene_state.used_sss = false;
 		scene_state.used_screen_texture = false;
 		scene_state.used_normal_texture = false;
@@ -970,16 +976,25 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	}
 	uint32_t lightmap_captures_used = 0;
 
-	Plane near_plane = Plane(-p_render_data->scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z), p_render_data->scene_data->cam_transform.origin);
-	near_plane.d += p_render_data->scene_data->cam_projection.get_z_near();
-	float z_max = p_render_data->scene_data->cam_projection.get_z_far() - p_render_data->scene_data->cam_projection.get_z_near();
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const Transform3D &cam_transform = scene_data->cam_transform;
+	const bool cam_orthogonal = scene_data->cam_orthogonal;
+	const bool need_lod = (scene_data->screen_mesh_lod_threshold > 0.0f);
+	const float lod_dist_mult = scene_data->lod_distance_multiplier;
+	const float lod_threshold = scene_data->screen_mesh_lod_threshold;
+	const Vector3 &main_cam_origin = scene_data->main_cam_transform.origin;
+	const int instance_total = (int)p_render_data->instances->size();
+
+	Plane near_plane = Plane(-cam_transform.basis.get_column(Vector3::AXIS_Z), cam_transform.origin);
+	near_plane.d += scene_data->cam_projection.get_z_near();
+	float z_max = scene_data->cam_projection.get_z_far() - scene_data->cam_projection.get_z_near();
 
 	RenderList *rl = &render_list[p_render_list];
 
 	if (!p_append) {
 		_update_dirty_geometry_instances();
 		rl->clear();
-		if (p_render_list == RENDER_LIST_OPAQUE) {
+		if (is_opaque_list) {
 			// Opaque fills motion and alpha lists.
 			render_list[RENDER_LIST_MOTION].clear();
 			render_list[RENDER_LIST_ALPHA].clear();
@@ -987,15 +1002,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	}
 
 	//fill list
-	rl->elements.reserve(rl->elements.size() + p_render_data->instances->size());
+	rl->elements.reserve(rl->elements.size() + instance_total);
 
-	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
+	for (int i = 0; i < instance_total; i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
 
 		uint32_t depth_layer = 0;
 		if (p_render_list != RENDER_LIST_SECONDARY) {
 			Vector3 center = inst->transform.origin;
-			if (p_render_data->scene_data->cam_orthogonal) {
+			if (cam_orthogonal) {
 				if (inst->use_aabb_center) {
 					center = inst->transformed_aabb.get_support(-near_plane.normal);
 				}
@@ -1004,7 +1019,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				if (inst->use_aabb_center) {
 					center = inst->transformed_aabb.position + (inst->transformed_aabb.size * 0.5);
 				}
-				inst->depth = p_render_data->scene_data->cam_transform.origin.distance_to(center) - inst->sorting_offset;
+				inst->depth = cam_transform.origin.distance_to(center) - inst->sorting_offset;
 			}
 			depth_layer = CLAMP(int(inst->depth * 16 / z_max), 0, 15);
 		}
@@ -1124,9 +1139,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 		GeometryInstanceSurfaceDataCache *surf = inst->surface_caches;
 
-		const bool need_lod = (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0f);
 		float lod_distance = -1.0f;
-		if (p_render_data->scene_data->cam_orthogonal) {
+		if (cam_orthogonal) {
 			lod_distance = 1.0f;
 		}
 
@@ -1143,10 +1157,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			// LOD
 			if (need_lod && surf->has_lod) {
 				if (lod_distance < 0.0f) {
-					lod_distance = inst->transformed_aabb.distance_to(p_render_data->scene_data->main_cam_transform.origin);
+					lod_distance = inst->transformed_aabb.distance_to(main_cam_origin);
 				}
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, indices);
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, lod_distance * lod_dist_mult, lod_threshold, indices);
 				if (p_render_data->render_info) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					indices *= inst->instance_count;

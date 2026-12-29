@@ -1740,7 +1740,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
 		//make sure lights are updated if it casts shadow
 
-		if (geom->can_cast_shadows) {
+		if (geom->can_cast_shadows && !geom->lights.is_empty()) {
 			for (const Instance *E : geom->lights) {
 				InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
 				light->make_shadow_dirty();
@@ -1904,6 +1904,9 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	//move instance and repair
+	if (p_instance->prev_transformed_aabb == p_instance->transformed_aabb && !p_instance->update_dependencies) {
+		return;
+	}
 	pair_pass++;
 
 	PairInstances pair;
@@ -3476,15 +3479,16 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 				// Directional Shadow culling
 				uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 				if (cull_data.cull->shadow_count > 0 && (idata.flags & InstanceData::FLAG_CAST_SHADOWS) && ((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && VIS_CHECK && !((base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid))) {
+					const InstanceBounds &inst_bounds = cull_data.scenario->instance_aabbs[i];
 					for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
 						if (!(LAYER_CHECK & cull_data.cull->shadows[j].caster_mask)) {
 							continue;
 						}
 						for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
-							if (!IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum)) {
+							if (!inst_bounds.in_frustum(cull_data.cull->shadows[j].cascades[k].frustum)) {
 								continue;
 							}
-							if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) {
+							if (!light_culler->cull_directional_light(inst_bounds, j, k)) {
 								continue;
 							}
 							cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
