@@ -901,13 +901,8 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 	task.gpu_ptr = scene_state.curr_gpu_ptr[p_render_list];
 	task.offset = p_offset;
 
-	if (element_total >= 512) {
-		WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RenderForwardClustered::_fill_instance_data_element, &task, element_total, -1, true, SNAME("FillInstanceData"));
-		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
-	} else {
-		for (uint32_t i = 0; i < element_total; i++) {
-			_fill_instance_data_element(i, &task);
-		}
+	for (uint32_t i = 0; i < element_total; i++) {
+		_fill_instance_data_element(i, &task);
 	}
 
 	uint32_t repeats = 0;
