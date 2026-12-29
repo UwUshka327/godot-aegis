@@ -1030,6 +1030,38 @@ void RasterizerCanvasGLES3::_record_item_commands(const Item *p_item, RID p_rend
 				_add_to_batch(r_index, r_batch_broken);
 			} break;
 
+			case Item::Command::TYPE_ELLIPSE: {
+				const Item::CommandEllipse *ellipse = static_cast<const Item::CommandEllipse *>(c);
+				if (state.canvas_instance_batches[state.current_batch_index].tex != RID() || state.canvas_instance_batches[state.current_batch_index].command_type != Item::Command::TYPE_RECT) {
+					_new_batch(r_batch_broken);
+					state.canvas_instance_batches[state.current_batch_index].tex = RID();
+					state.canvas_instance_batches[state.current_batch_index].command_type = Item::Command::TYPE_RECT;
+					state.canvas_instance_batches[state.current_batch_index].command = c;
+					state.canvas_instance_batches[state.current_batch_index].specialization &= specialization_command_mask;
+					state.canvas_instance_batches[state.current_batch_index].flags = 0;
+				}
+
+				_prepare_canvas_texture(RID(), state.canvas_instance_batches[state.current_batch_index].filter, state.canvas_instance_batches[state.current_batch_index].repeat, r_index, texpixel_size);
+
+				const Vector2 abs_r(Math::abs(ellipse->radii.x), Math::abs(ellipse->radii.y));
+				state.instance_data_array[r_index].modulation[0] = ellipse->color.r * base_color.r;
+				state.instance_data_array[r_index].modulation[1] = ellipse->color.g * base_color.g;
+				state.instance_data_array[r_index].modulation[2] = ellipse->color.b * base_color.b;
+				state.instance_data_array[r_index].modulation[3] = ellipse->color.a * base_color.a;
+
+				state.instance_data_array[r_index].src_rect[0] = 1.0f;
+				state.instance_data_array[r_index].src_rect[1] = 1.0f;
+				state.instance_data_array[r_index].src_rect[2] = -2.0f;
+				state.instance_data_array[r_index].src_rect[3] = -2.0f;
+
+				state.instance_data_array[r_index].dst_rect[0] = ellipse->pos.x - abs_r.x;
+				state.instance_data_array[r_index].dst_rect[1] = ellipse->pos.y - abs_r.y;
+				state.instance_data_array[r_index].dst_rect[2] = abs_r.x * 2.0f;
+				state.instance_data_array[r_index].dst_rect[3] = abs_r.y * 2.0f;
+
+				_add_to_batch(r_index, r_batch_broken);
+			} break;
+
 			case Item::Command::TYPE_NINEPATCH: {
 				const Item::CommandNinePatch *np = static_cast<const Item::CommandNinePatch *>(c);
 

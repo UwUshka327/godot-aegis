@@ -1522,38 +1522,11 @@ void RendererCanvasCull::canvas_item_add_ellipse(RID p_item, const Point2 &p_pos
 	}
 
 	if (!p_antialiased) {
-		if (!canvas_item->pending_ellipse_cmd) {
-			Item::CommandPolygon *ellipse = canvas_item->alloc_command<Item::CommandPolygon>();
-			ERR_FAIL_NULL(ellipse);
-			ellipse->primitive = RSE::PRIMITIVE_TRIANGLES;
-			canvas_item->pending_ellipse_cmd = ellipse;
-		}
-
-		const int base = (int)canvas_item->pending_ellipse_points.size();
-		const int old_i = (int)canvas_item->pending_ellipse_indices.size();
-
-		canvas_item->pending_ellipse_points.resize(base + ellipse_segments + 1);
-		canvas_item->pending_ellipse_colors.resize(base + ellipse_segments + 1);
-		canvas_item->pending_ellipse_indices.resize(old_i + ellipse_segments * 3);
-
-		Vector2 *pts = canvas_item->pending_ellipse_points.ptr();
-		Color *cols = canvas_item->pending_ellipse_colors.ptr();
-		int *idxs = canvas_item->pending_ellipse_indices.ptr();
-
-		pts[base] = p_pos;
-		cols[base] = p_color;
-
-		for (int i = 0; i < ellipse_segments; i++) {
-			pts[base + 1 + i] = Vector2(p_pos.x + unit_cos[i] * p_major, p_pos.y + unit_sin[i] * p_minor);
-			cols[base + 1 + i] = p_color;
-		}
-
-		for (int i = 0; i < ellipse_segments; i++) {
-			const int next = (i + 1 == ellipse_segments) ? 0 : (i + 1);
-			idxs[old_i + i * 3 + 0] = base;
-			idxs[old_i + i * 3 + 1] = base + 1 + i;
-			idxs[old_i + i * 3 + 2] = base + 1 + next;
-		}
+		Item::CommandEllipse *ellipse = canvas_item->alloc_command<Item::CommandEllipse>();
+		ERR_FAIL_NULL(ellipse);
+		ellipse->pos = p_pos;
+		ellipse->radii = Vector2(p_major, p_minor);
+		ellipse->color = p_color;
 		return;
 	}
 

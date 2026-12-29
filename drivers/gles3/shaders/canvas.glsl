@@ -222,7 +222,8 @@ void main() {
 		vertex_base = vec2(1.0, 1.0);
 	}
 
-	vec2 uv = read_draw_data_src_rect.xy + abs(read_draw_data_src_rect.zw) * ((read_draw_data_flags & INSTANCE_FLAGS_TRANSPOSE_RECT) != uint(0) ? vertex_base.yx : vertex_base.xy);
+	bool is_ellipse = all(equal(read_draw_data_src_rect, vec4(1.0, 1.0, -2.0, -2.0)));
+	vec2 uv = is_ellipse ? (vertex_base * 2.0 - 1.0) : (read_draw_data_src_rect.xy + abs(read_draw_data_src_rect.zw) * ((read_draw_data_flags & INSTANCE_FLAGS_TRANSPOSE_RECT) != uint(0) ? vertex_base.yx : vertex_base.xy));
 	vec4 color = read_draw_data_modulation;
 	vec2 vertex = read_draw_data_dst_rect.xy + abs(read_draw_data_dst_rect.zw) * mix(vertex_base, vec2(1.0, 1.0) - vertex_base, lessThan(read_draw_data_src_rect.zw, vec2(0.0, 0.0)));
 
@@ -570,6 +571,12 @@ void main() {
 
 #if !defined(USE_ATTRIBUTES) && !defined(USE_PRIMITIVE)
 	vec4 region_rect = read_draw_data_src_rect;
+	if (all(equal(read_draw_data_src_rect, vec4(1.0, 1.0, -2.0, -2.0)))) {
+		if (dot(uv, uv) > 1.0) {
+			discard;
+		}
+		uv = vec2(0.5);
+	}
 #else
 	vec4 region_rect = vec4(0.0, 0.0, 1.0 / read_draw_data_color_texture_pixel_size);
 #endif

@@ -62,6 +62,11 @@ const Rect2 &RendererCanvasRender::Item::get_rect() const {
 				r = crect->rect;
 
 			} break;
+			case Item::Command::TYPE_ELLIPSE: {
+				const Item::CommandEllipse *cellipse = static_cast<const Item::CommandEllipse *>(c);
+				const Vector2 abs_r(Math::abs(cellipse->radii.x), Math::abs(cellipse->radii.y));
+				r = Rect2(cellipse->pos - abs_r, abs_r * 2.0f);
+			} break;
 			case Item::Command::TYPE_NINEPATCH: {
 				const Item::CommandNinePatch *style = static_cast<const Item::CommandNinePatch *>(c);
 				r = style->rect;

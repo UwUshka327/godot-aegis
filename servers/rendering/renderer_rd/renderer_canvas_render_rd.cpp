@@ -2542,6 +2542,69 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 				_add_to_batch(r_batch_broken, r_current_batch);
 			} break;
 
+			case Item::Command::TYPE_ELLIPSE: {
+				const Item::CommandEllipse *ellipse = static_cast<const Item::CommandEllipse *>(c);
+
+				if (r_current_batch->command_type != Item::Command::TYPE_RECT) {
+					r_current_batch = _new_batch(r_batch_broken);
+					r_current_batch->command_type = Item::Command::TYPE_RECT;
+					r_current_batch->command = c;
+					r_current_batch->shader_variant = SHADER_VARIANT_QUAD;
+					r_current_batch->render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
+					r_current_batch->flags = 0;
+				}
+
+				if (r_current_batch->has_blend) {
+					r_current_batch = _new_batch(r_batch_broken);
+					r_current_batch->has_blend = false;
+					r_current_batch->shader_variant = SHADER_VARIANT_QUAD;
+					r_current_batch->render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
+				}
+
+				if (r_current_batch->use_msdf || r_current_batch->use_lcd) {
+					r_current_batch = _new_batch(r_batch_broken);
+					r_current_batch->use_msdf = false;
+					r_current_batch->use_lcd = false;
+				}
+
+				TextureState tex_state(RID(), texture_filter, texture_repeat, false, use_linear_colors);
+				TextureInfo *tex_info = texture_info_map.getptr(tex_state);
+				if (!tex_info) {
+					tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
+					_prepare_batch_texture_info(RID(), tex_state, tex_info);
+				}
+
+				if (r_current_batch->tex_info != tex_info) {
+					r_current_batch = _new_batch(r_batch_broken);
+					r_current_batch->tex_info = tex_info;
+				}
+
+				Color modulated = ellipse->color * base_color;
+				if (use_linear_colors) {
+					modulated = modulated.srgb_to_linear();
+				}
+
+				const Vector2 abs_r(Math::abs(ellipse->radii.x), Math::abs(ellipse->radii.y));
+				InstanceData *instance_data = new_instance_data(*r_current_batch, template_instance);
+				instance_data->modulation[0] = modulated.r;
+				instance_data->modulation[1] = modulated.g;
+				instance_data->modulation[2] = modulated.b;
+				instance_data->modulation[3] = modulated.a;
+
+				// Sentinel src_rect = (1, 1, -2, -2): vertex shader maps [0, 1] -> [-1, 1].
+				instance_data->src_rect[0] = 1.0f;
+				instance_data->src_rect[1] = 1.0f;
+				instance_data->src_rect[2] = -2.0f;
+				instance_data->src_rect[3] = -2.0f;
+
+				instance_data->dst_rect[0] = ellipse->pos.x - abs_r.x;
+				instance_data->dst_rect[1] = ellipse->pos.y - abs_r.y;
+				instance_data->dst_rect[2] = abs_r.x * 2.0f;
+				instance_data->dst_rect[3] = abs_r.y * 2.0f;
+
+				_add_to_batch(r_batch_broken, r_current_batch);
+			} break;
+
 			case Item::Command::TYPE_NINEPATCH: {
 				const Item::CommandNinePatch *np = static_cast<const Item::CommandNinePatch *>(c);
 

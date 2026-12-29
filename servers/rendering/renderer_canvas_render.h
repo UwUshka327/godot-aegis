@@ -182,6 +182,7 @@ public:
 			enum Type {
 				TYPE_RECT,
 				TYPE_NINEPATCH,
+				TYPE_ELLIPSE,
 				TYPE_POLYGON,
 				TYPE_PRIMITIVE,
 				TYPE_MESH,
@@ -195,6 +196,16 @@ public:
 			Command *next = nullptr;
 			Type type;
 			virtual ~Command() {}
+		};
+
+		struct CommandEllipse : public Command {
+			Point2 pos;
+			Vector2 radii;
+			Color color;
+
+			CommandEllipse() {
+				type = TYPE_ELLIPSE;
+			}
 		};
 
 		struct CommandRect : public Command {
