@@ -47,6 +47,39 @@ const static float FEATHER_SIZE = 1.25f;
 
 static RendererCanvasCull *_canvas_cull_singleton = nullptr;
 
+static void _flush_pending_ellipses(RendererCanvasCull::Item *p_item) {
+	if (!p_item->pending_ellipse_cmd) {
+		return;
+	}
+
+	const uint32_t v_count = p_item->pending_ellipse_points.size();
+	const uint32_t i_count = p_item->pending_ellipse_indices.size();
+
+	Vector<int> indices;
+	Vector<Vector2> points;
+	Vector<Color> colors;
+	indices.resize(i_count);
+	points.resize(v_count);
+	colors.resize(v_count);
+
+	memcpy(indices.ptrw(), p_item->pending_ellipse_indices.ptr(), i_count * sizeof(int));
+	memcpy(points.ptrw(), p_item->pending_ellipse_points.ptr(), v_count * sizeof(Vector2));
+	memcpy(colors.ptrw(), p_item->pending_ellipse_colors.ptr(), v_count * sizeof(Color));
+
+	p_item->pending_ellipse_cmd->polygon.create(indices, points, colors);
+	p_item->pending_ellipse_cmd = nullptr;
+	p_item->pending_ellipse_indices.clear();
+	p_item->pending_ellipse_points.clear();
+	p_item->pending_ellipse_colors.clear();
+}
+
+static void _discard_pending_ellipses(RendererCanvasCull::Item *p_item) {
+	p_item->pending_ellipse_cmd = nullptr;
+	p_item->pending_ellipse_indices.clear();
+	p_item->pending_ellipse_points.clear();
+	p_item->pending_ellipse_colors.clear();
+}
+
 void RendererCanvasCull::_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker) {
 	Item *item = (Item *)p_tracker->userdata;
 
@@ -307,6 +340,8 @@ void RendererCanvasCull::_cull_canvas_item(Item *p_canvas_item, const Transform2
 	if (!ci->visible) {
 		return;
 	}
+
+	_flush_pending_ellipses(ci);
 
 	if (!(ci->visibility_layer & p_canvas_cull_mask)) {
 		return;
@@ -748,6 +783,7 @@ void RendererCanvasCull::canvas_item_add_line(RID p_item, const Point2 &p_from, 
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandPrimitive *line = canvas_item->alloc_command<Item::CommandPrimitive>();
 	ERR_FAIL_NULL(line);
 
@@ -982,6 +1018,7 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Color color = Color(1, 1, 1, 1);
 
 	Vector<int> indices;
@@ -1259,6 +1296,7 @@ void RendererCanvasCull::canvas_item_add_multiline(RID p_item, const Vector<Poin
 		Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 		ERR_FAIL_NULL(canvas_item);
 
+		_flush_pending_ellipses(canvas_item);
 		Vector<Color> colors;
 		if (p_colors.size() == 1) {
 			colors = p_colors;
@@ -1301,6 +1339,7 @@ void RendererCanvasCull::canvas_item_add_rect(RID p_item, const Rect2 &p_rect, c
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	// Adjust the rectangle size to account for the antialiasing width.
 	const Rect2 &rect_adjusted = p_antialiased ? p_rect.grow(-FEATHER_SIZE * 0.25f) : p_rect;
 
@@ -1468,7 +1507,57 @@ void RendererCanvasCull::canvas_item_add_ellipse(RID p_item, const Point2 &p_pos
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
-	static const int ellipse_segments = 64;
+	static constexpr int ellipse_segments = 64;
+	static bool unit_table_ready = false;
+	static float unit_cos[ellipse_segments];
+	static float unit_sin[ellipse_segments];
+	if (!unit_table_ready) {
+		const real_t step = Math::TAU / ellipse_segments;
+		for (int i = 0; i < ellipse_segments; i++) {
+			const float angle = i * step;
+			unit_cos[i] = Math::cos(angle);
+			unit_sin[i] = Math::sin(angle);
+		}
+		unit_table_ready = true;
+	}
+
+	if (!p_antialiased) {
+		if (!canvas_item->pending_ellipse_cmd) {
+			Item::CommandPolygon *ellipse = canvas_item->alloc_command<Item::CommandPolygon>();
+			ERR_FAIL_NULL(ellipse);
+			ellipse->primitive = RSE::PRIMITIVE_TRIANGLES;
+			canvas_item->pending_ellipse_cmd = ellipse;
+		}
+
+		const int base = (int)canvas_item->pending_ellipse_points.size();
+		const int old_i = (int)canvas_item->pending_ellipse_indices.size();
+
+		canvas_item->pending_ellipse_points.resize(base + ellipse_segments + 1);
+		canvas_item->pending_ellipse_colors.resize(base + ellipse_segments + 1);
+		canvas_item->pending_ellipse_indices.resize(old_i + ellipse_segments * 3);
+
+		Vector2 *pts = canvas_item->pending_ellipse_points.ptr();
+		Color *cols = canvas_item->pending_ellipse_colors.ptr();
+		int *idxs = canvas_item->pending_ellipse_indices.ptr();
+
+		pts[base] = p_pos;
+		cols[base] = p_color;
+
+		for (int i = 0; i < ellipse_segments; i++) {
+			pts[base + 1 + i] = Vector2(p_pos.x + unit_cos[i] * p_major, p_pos.y + unit_sin[i] * p_minor);
+			cols[base + 1 + i] = p_color;
+		}
+
+		for (int i = 0; i < ellipse_segments; i++) {
+			const int next = (i + 1 == ellipse_segments) ? 0 : (i + 1);
+			idxs[old_i + i * 3 + 0] = base;
+			idxs[old_i + i * 3 + 1] = base + 1 + i;
+			idxs[old_i + i * 3 + 2] = base + 1 + next;
+		}
+		return;
+	}
+
+	_flush_pending_ellipses(canvas_item);
 
 	float major = p_major;
 	float minor = p_minor;
@@ -1571,6 +1660,7 @@ void RendererCanvasCull::canvas_item_add_texture_rect(RID p_item, const Rect2 &p
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandRect *rect = canvas_item->alloc_command<Item::CommandRect>();
 	ERR_FAIL_NULL(rect);
 	rect->modulate = p_modulate;
@@ -1602,6 +1692,7 @@ void RendererCanvasCull::canvas_item_add_msdf_texture_rect_region(RID p_item, co
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandRect *rect = canvas_item->alloc_command<Item::CommandRect>();
 	ERR_FAIL_NULL(rect);
 	rect->modulate = p_modulate;
@@ -1636,6 +1727,7 @@ void RendererCanvasCull::canvas_item_add_lcd_texture_rect_region(RID p_item, con
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandRect *rect = canvas_item->alloc_command<Item::CommandRect>();
 	ERR_FAIL_NULL(rect);
 	rect->modulate = p_modulate;
@@ -1668,6 +1760,7 @@ void RendererCanvasCull::canvas_item_add_texture_rect_region(RID p_item, const R
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandRect *rect = canvas_item->alloc_command<Item::CommandRect>();
 	ERR_FAIL_NULL(rect);
 	rect->modulate = p_modulate;
@@ -1709,6 +1802,7 @@ void RendererCanvasCull::canvas_item_add_nine_patch(RID p_item, const Rect2 &p_r
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandNinePatch *style = canvas_item->alloc_command<Item::CommandNinePatch>();
 	ERR_FAIL_NULL(style);
 
@@ -1733,6 +1827,7 @@ void RendererCanvasCull::canvas_item_add_primitive(RID p_item, const Vector<Poin
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandPrimitive *prim = canvas_item->alloc_command<Item::CommandPrimitive>();
 	ERR_FAIL_NULL(prim);
 
@@ -1766,6 +1861,7 @@ void RendererCanvasCull::canvas_item_add_polygon(RID p_item, const Vector<Point2
 	ERR_FAIL_COND(color_size != 0 && color_size != 1 && color_size != pointcount);
 	ERR_FAIL_COND(uv_size != 0 && (uv_size != pointcount));
 #endif
+	_flush_pending_ellipses(canvas_item);
 	Vector<int> indices = Geometry2D::triangulate_polygon(p_points);
 	ERR_FAIL_COND_MSG(indices.is_empty(), "Invalid polygon data, triangulation failed.");
 
@@ -1787,6 +1883,7 @@ void RendererCanvasCull::canvas_item_add_triangle_array(RID p_item, const Vector
 	ERR_FAIL_COND(!p_bones.is_empty() && p_bones.size() != vertex_count * 4);
 	ERR_FAIL_COND(!p_weights.is_empty() && p_weights.size() != vertex_count * 4);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandPolygon *polygon = canvas_item->alloc_command<Item::CommandPolygon>();
 	ERR_FAIL_NULL(polygon);
 
@@ -1801,6 +1898,7 @@ void RendererCanvasCull::canvas_item_add_set_transform(RID p_item, const Transfo
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandTransform *tr = canvas_item->alloc_command<Item::CommandTransform>();
 	ERR_FAIL_NULL(tr);
 	tr->xform = p_transform;
@@ -1811,6 +1909,7 @@ void RendererCanvasCull::canvas_item_add_mesh(RID p_item, const RID &p_mesh, con
 	ERR_FAIL_NULL(canvas_item);
 	ERR_FAIL_COND(!p_mesh.is_valid());
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandMesh *m = canvas_item->alloc_command<Item::CommandMesh>();
 	ERR_FAIL_NULL(m);
 	m->mesh = p_mesh;
@@ -1829,6 +1928,7 @@ void RendererCanvasCull::canvas_item_add_particles(RID p_item, RID p_particles, 
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandParticles *part = canvas_item->alloc_command<Item::CommandParticles>();
 	ERR_FAIL_NULL(part);
 	part->particles = p_particles;
@@ -1843,6 +1943,7 @@ void RendererCanvasCull::canvas_item_add_multimesh(RID p_item, RID p_mesh, RID p
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandMultiMesh *mm = canvas_item->alloc_command<Item::CommandMultiMesh>();
 	ERR_FAIL_NULL(mm);
 	mm->multimesh = p_mesh;
@@ -1854,6 +1955,7 @@ void RendererCanvasCull::canvas_item_add_clip_ignore(RID p_item, bool p_ignore) 
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandClipIgnore *ci = canvas_item->alloc_command<Item::CommandClipIgnore>();
 	ERR_FAIL_NULL(ci);
 	ci->ignore = p_ignore;
@@ -1863,6 +1965,7 @@ void RendererCanvasCull::canvas_item_add_animation_slice(RID p_item, double p_an
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_flush_pending_ellipses(canvas_item);
 	Item::CommandAnimationSlice *as = canvas_item->alloc_command<Item::CommandAnimationSlice>();
 	ERR_FAIL_NULL(as);
 	as->animation_length = p_animation_length;
@@ -1946,6 +2049,7 @@ void RendererCanvasCull::canvas_item_clear(RID p_item) {
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	_discard_pending_ellipses(canvas_item);
 	canvas_item->clear();
 
 #ifdef DEBUG_ENABLED
