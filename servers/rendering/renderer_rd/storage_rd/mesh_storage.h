@@ -488,6 +488,9 @@ public:
 
 		int32_t current_lod = -1;
 		r_index_count = s->index_count;
+		if (unlikely(p_model_scale <= 0.0f)) {
+			return 0;
+		}
 		const float threshold_scaled = p_mesh_lod_threshold * (p_distance_threshold / p_model_scale);
 		const Mesh::Surface::LOD *lods = s->lods;
 		const uint32_t lod_count = s->lod_count;

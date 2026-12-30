@@ -1053,6 +1053,7 @@ void RasterizerCanvasGLES3::_record_item_commands(const Item *p_item, RID p_rend
 				state.instance_data_array[r_index].src_rect[1] = 1.0f;
 				state.instance_data_array[r_index].src_rect[2] = -2.0f;
 				state.instance_data_array[r_index].src_rect[3] = -2.0f;
+				state.instance_data_array[r_index].flags |= INSTANCE_FLAGS_TRANSPOSE_RECT;
 
 				state.instance_data_array[r_index].dst_rect[0] = ellipse->pos.x - abs_r.x;
 				state.instance_data_array[r_index].dst_rect[1] = ellipse->pos.y - abs_r.y;

@@ -83,11 +83,6 @@ public:
 
 		bool update_dependencies = false;
 
-		Item::CommandPolygon *pending_ellipse_cmd = nullptr;
-		LocalVector<int> pending_ellipse_indices;
-		LocalVector<Vector2> pending_ellipse_points;
-		LocalVector<Color> pending_ellipse_colors;
-
 		Item() :
 				update_item(this) {
 			children_order_dirty = true;

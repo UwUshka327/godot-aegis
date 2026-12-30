@@ -927,7 +927,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const real_t max_dist = light->distance_fade_begin + MAX(light->distance_fade_length, 0.0f);
+					const real_t max_dist = MAX(light->distance_fade_begin + MAX(light->distance_fade_length, 0.0f), real_t(0.0));
 					if (dist_sq > max_dist * max_dist) {
 						continue;
 					}
@@ -945,7 +945,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const real_t max_dist = light->distance_fade_begin + MAX(light->distance_fade_length, 0.0f);
+					const real_t max_dist = MAX(light->distance_fade_begin + MAX(light->distance_fade_length, 0.0f), real_t(0.0));
 					if (dist_sq > max_dist * max_dist) {
 						continue;
 					}
@@ -963,7 +963,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 				const real_t dist_sq = cam_origin.distance_squared_to(light_instance->transform.origin);
 				if (light->distance_fade) {
-					const real_t max_dist = light->distance_fade_begin + light->distance_fade_length;
+					const real_t max_dist = MAX(light->distance_fade_begin + MAX(light->distance_fade_length, 0.0f), real_t(0.0));
 					if (dist_sq > max_dist * max_dist) {
 						continue;
 					}

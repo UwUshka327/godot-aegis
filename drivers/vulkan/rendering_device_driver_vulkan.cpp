@@ -3552,7 +3552,6 @@ RDD::CommandBufferID RenderingDeviceDriverVulkan::command_buffer_create(CommandP
 bool RenderingDeviceDriverVulkan::command_buffer_begin(CommandBufferID p_cmd_buffer) {
 	CommandBufferInfo *command_buffer = (CommandBufferInfo *)(p_cmd_buffer.id);
 	command_buffer->bound_render_pipeline = VK_NULL_HANDLE;
-	command_buffer->bound_compute_pipeline = VK_NULL_HANDLE;
 
 	VkCommandBufferBeginInfo cmd_buf_begin_info = {};
 	cmd_buf_begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -3600,6 +3599,7 @@ void RenderingDeviceDriverVulkan::command_buffer_execute_secondary(CommandBuffer
 		secondary_command_buffers[i] = secondary_command_buffer->vk_command_buffer;
 	}
 
+	command_buffer->bound_render_pipeline = VK_NULL_HANDLE;
 	vkCmdExecuteCommands(command_buffer->vk_command_buffer, p_secondary_cmd_buffers.size(), secondary_command_buffers.ptr());
 }
 
