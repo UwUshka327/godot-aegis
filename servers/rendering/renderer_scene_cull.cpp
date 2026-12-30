@@ -4702,6 +4702,14 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 					InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
 					light->make_shadow_dirty();
 				}
+				if (p_instance->scenario) {
+					for (Instance *E = p_instance->scenario->instances.first() ? p_instance->scenario->instances.first()->self() : nullptr; E != nullptr; E = E->scenario_item.next() ? E->scenario_item.next()->self() : nullptr) {
+						if (E->base_type == RSE::INSTANCE_LIGHT && E->visible && !geom->lights.has(E) && p_instance->transformed_aabb.intersects(E->transformed_aabb)) {
+							InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+							light->make_shadow_dirty();
+						}
+					}
+				}
 
 				geom->can_cast_shadows = can_cast_shadows;
 			}
