@@ -911,10 +911,15 @@ public:
 		LocalVector<InstanceVoxelGIData *> dirty_voxel_gi;
 		LocalVector<RID> active_particles;
 		LocalVector<InstanceVisibilityNotifierData *> visible_notifiers;
-		LocalVector<RenderGeometryInstance *> dirty_projector_softshadow_geoms;
+		struct ProjectorSoftshadowUpdate {
+			RenderGeometryInstance *geom = nullptr;
+			bool has_softshadow = false;
+			bool has_projector = false;
+		};
+		LocalVector<ProjectorSoftshadowUpdate> dirty_projector_softshadow_geoms;
 		struct LightmapCaptureUpdate {
-			RenderGeometryInstance *geom;
-			const Color *sh;
+			RenderGeometryInstance *geom = nullptr;
+			Color sh[9];
 		};
 		LocalVector<LightmapCaptureUpdate> lightmap_capture_updates;
 
@@ -1152,6 +1157,49 @@ public:
 		Scenario *scenario = nullptr;
 		PositionalShadowPreCullItem *items = nullptr;
 	};
+
+	static _FORCE_INLINE_ const Basis *_get_cube_face_bases() {
+		static const Basis cube_face_bases[6] = {
+			Transform3D().looking_at(Vector3(+1, 0, 0), Vector3(0, -1, 0)).basis,
+			Transform3D().looking_at(Vector3(-1, 0, 0), Vector3(0, -1, 0)).basis,
+			Transform3D().looking_at(Vector3(0, -1, 0), Vector3(0, 0, -1)).basis,
+			Transform3D().looking_at(Vector3(0, +1, 0), Vector3(0, 0, +1)).basis,
+			Transform3D().looking_at(Vector3(0, 0, +1), Vector3(0, -1, 0)).basis,
+			Transform3D().looking_at(Vector3(0, 0, -1), Vector3(0, -1, 0)).basis,
+		};
+		return cube_face_bases;
+	}
+
+	static _FORCE_INLINE_ bool _aabb_hits_cube_face(int p_face, const Vector3 &p_mn, const Vector3 &p_mx, real_t p_radius, real_t p_z_near) {
+		switch (p_face) {
+			case 0: {
+				const real_t d = MIN(p_mx.x, p_radius);
+				return d >= p_z_near && p_mn.x <= p_radius && p_mx.y >= -d && p_mn.y <= d && p_mx.z >= -d && p_mn.z <= d;
+			}
+			case 1: {
+				const real_t d = MIN(-p_mn.x, p_radius);
+				return d >= p_z_near && -p_mx.x <= p_radius && p_mx.y >= -d && p_mn.y <= d && p_mx.z >= -d && p_mn.z <= d;
+			}
+			case 2: {
+				const real_t d = MIN(-p_mn.y, p_radius);
+				return d >= p_z_near && -p_mx.y <= p_radius && p_mx.x >= -d && p_mn.x <= d && p_mx.z >= -d && p_mn.z <= d;
+			}
+			case 3: {
+				const real_t d = MIN(p_mx.y, p_radius);
+				return d >= p_z_near && p_mn.y <= p_radius && p_mx.x >= -d && p_mn.x <= d && p_mx.z >= -d && p_mn.z <= d;
+			}
+			case 4: {
+				const real_t d = MIN(p_mx.z, p_radius);
+				return d >= p_z_near && p_mn.z <= p_radius && p_mx.x >= -d && p_mn.x <= d && p_mx.y >= -d && p_mn.y <= d;
+			}
+			case 5: {
+				const real_t d = MIN(-p_mn.z, p_radius);
+				return d >= p_z_near && -p_mx.z <= p_radius && p_mx.x >= -d && p_mn.x <= d && p_mx.y >= -d && p_mn.y <= d;
+			}
+			default:
+				return false;
+		}
+	}
 
 	void _positional_shadow_precull_task(uint32_t p_index, PositionalShadowPreCullTask *p_task);
 

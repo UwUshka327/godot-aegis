@@ -832,10 +832,10 @@ void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_r
 	}
 }
 
-void RenderForwardClustered::_fill_instance_data_element(uint32_t p_index, FillInstanceDataTask *p_task) {
-	GeometryInstanceSurfaceDataCache *surface = p_task->rl->elements[p_index + p_task->offset];
+void RenderForwardClustered::_fill_instance_data_element(RenderList *p_rl, SceneState::InstanceData *p_gpu_ptr, uint32_t p_index) {
+	GeometryInstanceSurfaceDataCache *surface = p_rl->elements[p_index];
 	GeometryInstanceForwardClustered *inst = surface->owner;
-	SceneState::InstanceData &instance_data = p_task->gpu_ptr[p_index + p_task->offset];
+	SceneState::InstanceData &instance_data = p_gpu_ptr[p_index];
 
 	if (likely(inst->store_transform_cache)) {
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, instance_data.transform);
@@ -871,6 +871,12 @@ void RenderForwardClustered::_fill_instance_data_element(uint32_t p_index, FillI
 	}
 #endif
 
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint64_t surf_format = mesh_storage->mesh_surface_get_format(surface->surface);
+	if (surf_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+		surface->surface_aabb = mesh_storage->mesh_surface_get_aabb(surface->surface);
+		surface->uv_scale = mesh_storage->mesh_surface_get_uv_scale(surface->surface);
+	}
 	instance_data.set_compressed_aabb(surface->surface_aabb);
 	instance_data.material_feedback_index = material_feedback_index;
 	instance_data.set_uv_scale(surface->uv_scale);
@@ -896,13 +902,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
 	}
 
-	FillInstanceDataTask task;
-	task.rl = rl;
-	task.gpu_ptr = scene_state.curr_gpu_ptr[p_render_list];
-	task.offset = p_offset;
-
+	SceneState::InstanceData *gpu_ptr = scene_state.curr_gpu_ptr[p_render_list];
 	for (uint32_t i = 0; i < element_total; i++) {
-		_fill_instance_data_element(i, &task);
+		_fill_instance_data_element(rl, gpu_ptr, i + p_offset);
 	}
 
 	uint32_t repeats = 0;
@@ -2619,8 +2621,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
 	}
 
+	RENDER_TIMESTAMP("Render 3D Transparent Pass");
+
 	if (!render_list[RENDER_LIST_ALPHA].elements.is_empty()) {
-		RENDER_TIMESTAMP("Render 3D Transparent Pass");
 
 		RD::get_singleton()->draw_command_begin_label("Render 3D Transparent Pass");
 

@@ -2450,25 +2450,10 @@ void RendererSceneCull::_positional_shadow_precull_task(uint32_t p_index, Positi
 				const AABB local_aabb = item->omni_inv_transform.xform(inst->transformed_aabb);
 				const Vector3 &mn = local_aabb.position;
 				const Vector3 mx = local_aabb.position + local_aabb.size;
-				const real_t r = item->omni_radius;
-				const real_t zn = item->omni_z_near;
-				if (MIN(mx.x, r) >= zn && mn.x <= r && mx.y >= -MIN(mx.x, r) && mn.y <= MIN(mx.x, r) && mx.z >= -MIN(mx.x, r) && mn.z <= MIN(mx.x, r)) {
-					item->omni_face_candidates[0].push_back(inst);
-				}
-				if (MIN(-mn.x, r) >= zn && -mx.x <= r && mx.y >= -MIN(-mn.x, r) && mn.y <= MIN(-mn.x, r) && mx.z >= -MIN(-mn.x, r) && mn.z <= MIN(-mn.x, r)) {
-					item->omni_face_candidates[1].push_back(inst);
-				}
-				if (MIN(-mn.y, r) >= zn && -mx.y <= r && mx.x >= -MIN(-mn.y, r) && mn.x <= MIN(-mn.y, r) && mx.z >= -MIN(-mn.y, r) && mn.z <= MIN(-mn.y, r)) {
-					item->omni_face_candidates[2].push_back(inst);
-				}
-				if (MIN(mx.y, r) >= zn && mn.y <= r && mx.x >= -MIN(mx.y, r) && mn.x <= MIN(mx.y, r) && mx.z >= -MIN(mx.y, r) && mn.z <= MIN(mx.y, r)) {
-					item->omni_face_candidates[3].push_back(inst);
-				}
-				if (MIN(mx.z, r) >= zn && mn.z <= r && mx.x >= -MIN(mx.z, r) && mn.x <= MIN(mx.z, r) && mx.y >= -MIN(mx.z, r) && mn.y <= MIN(mx.z, r)) {
-					item->omni_face_candidates[4].push_back(inst);
-				}
-				if (MIN(-mn.z, r) >= zn && -mx.z <= r && mx.x >= -MIN(-mn.z, r) && mn.x <= MIN(-mn.z, r) && mx.y >= -MIN(-mn.z, r) && mn.y <= MIN(-mn.z, r)) {
-					item->omni_face_candidates[5].push_back(inst);
+				for (int f = 0; f < 6; f++) {
+					if (_aabb_hits_cube_face(f, mn, mx, item->omni_radius, item->omni_z_near)) {
+						item->omni_face_candidates[f].push_back(inst);
+					}
 				}
 				return false;
 			}
@@ -2680,14 +2665,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					RSG::mesh_storage->update_mesh_instances();
 				}
 
-				static const Basis cube_face_bases[6] = {
-					Transform3D().looking_at(Vector3(+1, 0, 0), Vector3(0, -1, 0)).basis,
-					Transform3D().looking_at(Vector3(-1, 0, 0), Vector3(0, -1, 0)).basis,
-					Transform3D().looking_at(Vector3(0, -1, 0), Vector3(0, 0, -1)).basis,
-					Transform3D().looking_at(Vector3(0, +1, 0), Vector3(0, 0, +1)).basis,
-					Transform3D().looking_at(Vector3(0, 0, +1), Vector3(0, -1, 0)).basis,
-					Transform3D().looking_at(Vector3(0, 0, -1), Vector3(0, -1, 0)).basis,
-				};
+				const Basis *cube_face_bases = _get_cube_face_bases();
 
 				thread_local LocalVector<RenderGeometryInstance *> candidate_geoms;
 				candidate_geoms.resize(candidate_count);
@@ -2721,36 +2699,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 					if (candidate_count > 0) {
 						for (uint32_t j = 0; j < candidate_count; j++) {
-							const Vector3 &mn = lmin[j];
-							const Vector3 &mx = lmax[j];
-							bool hit = false;
-							switch (i) {
-								case 0: { // +X
-									const real_t d = MIN(mx.x, radius);
-									hit = (d >= z_near && mn.x <= radius && mx.y >= -d && mn.y <= d && mx.z >= -d && mn.z <= d);
-								} break;
-								case 1: { // -X
-									const real_t d = MIN(-mn.x, radius);
-									hit = (d >= z_near && -mx.x <= radius && mx.y >= -d && mn.y <= d && mx.z >= -d && mn.z <= d);
-								} break;
-								case 2: { // -Y
-									const real_t d = MIN(-mn.y, radius);
-									hit = (d >= z_near && -mx.y <= radius && mx.x >= -d && mn.x <= d && mx.z >= -d && mn.z <= d);
-								} break;
-								case 3: { // +Y
-									const real_t d = MIN(mx.y, radius);
-									hit = (d >= z_near && mn.y <= radius && mx.x >= -d && mn.x <= d && mx.z >= -d && mn.z <= d);
-								} break;
-								case 4: { // +Z
-									const real_t d = MIN(mx.z, radius);
-									hit = (d >= z_near && mn.z <= radius && mx.x >= -d && mn.x <= d && mx.y >= -d && mn.y <= d);
-								} break;
-								case 5: { // -Z
-									const real_t d = MIN(-mn.z, radius);
-									hit = (d >= z_near && -mx.z <= radius && mx.x >= -d && mn.x <= d && mx.y >= -d && mn.y <= d);
-								} break;
-							}
-							if (hit) {
+							if (_aabb_hits_cube_face(i, lmin[j], lmax[j], radius, z_near)) {
 								shadow_data.instances.push_back(geoms_ptr[j]);
 							}
 						}
@@ -3398,7 +3347,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 
 						ERR_FAIL_NULL(geom->geometry_instance);
-						cull_result.dirty_projector_softshadow_geoms.push_back(geom->geometry_instance);
+						cull_result.dirty_projector_softshadow_geoms.push_back({ geom->geometry_instance, geom->softshadow_count > 0, geom->projector_count > 0 });
 						idata.flags &= ~InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY;
 					}
 
@@ -3465,7 +3414,10 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 							sh[j] = sh[j].lerp(target_sh[j], MIN(1.0, lightmap_probe_update_speed));
 						}
 						ERR_FAIL_NULL(geom->geometry_instance);
-						cull_result.lightmap_capture_updates.push_back({ geom->geometry_instance, sh });
+						InstanceCullResult::LightmapCaptureUpdate lcu;
+						lcu.geom = geom->geometry_instance;
+						memcpy(lcu.sh, sh, sizeof(lcu.sh));
+						cull_result.lightmap_capture_updates.push_back(lcu);
 						idata.instance->last_frame_pass = frame_number;
 					}
 
@@ -3736,7 +3688,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			RSG::particles_storage->particles_request_process(scene_cull_result.active_particles[i]);
 		}
 		for (uint32_t i = 0; i < scene_cull_result.dirty_projector_softshadow_geoms.size(); i++) {
-			scene_cull_result.dirty_projector_softshadow_geoms[i]->set_softshadow_projector_pairing(true, true);
+			const InstanceCullResult::ProjectorSoftshadowUpdate &u = scene_cull_result.dirty_projector_softshadow_geoms[i];
+			u.geom->set_softshadow_projector_pairing(u.has_softshadow, u.has_projector);
 		}
 		for (uint32_t i = 0; i < scene_cull_result.lightmap_capture_updates.size(); i++) {
 			scene_cull_result.lightmap_capture_updates[i].geom->set_lightmap_capture(scene_cull_result.lightmap_capture_updates[i].sh);
@@ -3806,60 +3759,32 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				float coverage = 0.f;
 				const RSE::LightType light_type = RSG::light_storage->light_get_type(ins->base);
 
+				auto project_coverage = [&](const Vector3 &p_center, float p_extent) -> float {
+					Vector3 points[2] = { p_center, p_center + cam_right * p_extent };
+					if (!p_camera_data->is_orthogonal) {
+						for (int j = 0; j < 2; j++) {
+							if (near_plane.distance_to(points[j]) < 0) {
+								points[j].z = -zn;
+							}
+							near_plane.intersects_segment(cam_xf.origin, points[j], &points[j]);
+						}
+					}
+					return points[0].distance_to(points[1]) * inv_vp_extent;
+				};
+
 				switch (light_type) {
 					case RSE::LIGHT_OMNI: {
-						float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE);
-						Vector3 points[2] = {
-							ins->transform.origin,
-							ins->transform.origin + cam_right * radius
-						};
-						if (!p_camera_data->is_orthogonal) {
-							for (int j = 0; j < 2; j++) {
-								if (near_plane.distance_to(points[j]) < 0) {
-									points[j].z = -zn;
-								}
-								near_plane.intersects_segment(cam_xf.origin, points[j], &points[j]);
-							}
-						}
-						coverage = points[0].distance_to(points[1]) * inv_vp_extent;
+						coverage = project_coverage(ins->transform.origin, RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE));
 					} break;
 					case RSE::LIGHT_SPOT: {
-						float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE);
-						float angle = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_SPOT_ANGLE);
-						const float angle_rad = Math::deg_to_rad(angle);
-						float w = radius * Math::sin(angle_rad);
-						float d = radius * Math::cos(angle_rad);
-						Vector3 base = ins->transform.origin - ins->transform.basis.get_column(2).normalized() * d;
-						Vector3 points[2] = {
-							base,
-							base + cam_right * w
-						};
-						if (!p_camera_data->is_orthogonal) {
-							for (int j = 0; j < 2; j++) {
-								if (near_plane.distance_to(points[j]) < 0) {
-									points[j].z = -zn;
-								}
-								near_plane.intersects_segment(cam_xf.origin, points[j], &points[j]);
-							}
-						}
-						coverage = points[0].distance_to(points[1]) * inv_vp_extent;
+						const float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE);
+						const float angle_rad = Math::deg_to_rad(RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_SPOT_ANGLE));
+						const Vector3 base = ins->transform.origin - ins->transform.basis.get_column(2).normalized() * (radius * Math::cos(angle_rad));
+						coverage = project_coverage(base, radius * Math::sin(angle_rad));
 					} break;
 					case RSE::LIGHT_AREA: {
-						float diagonal = RSG::light_storage->light_area_get_size(ins->base).length();
-						float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE) + diagonal;
-						Vector3 points[2] = {
-							ins->transform.origin,
-							ins->transform.origin + cam_right * radius
-						};
-						if (!p_camera_data->is_orthogonal) {
-							for (int j = 0; j < 2; j++) {
-								if (near_plane.distance_to(points[j]) < 0) {
-									points[j].z = -zn;
-								}
-								near_plane.intersects_segment(cam_xf.origin, points[j], &points[j]);
-							}
-						}
-						coverage = points[0].distance_to(points[1]) * inv_vp_extent;
+						const float radius = RSG::light_storage->light_get_param(ins->base, RSE::LIGHT_PARAM_RANGE) + RSG::light_storage->light_area_get_size(ins->base).length();
+						coverage = project_coverage(ins->transform.origin, radius);
 					} break;
 					default: {
 						ERR_PRINT("Invalid Light Type");
@@ -3955,14 +3880,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				if (max_shadows_used < MAX_UPDATE_SHADOWS) {
 					const bool pre_omni_cube = (use_precull && entry.precull_idx >= 0 && positional_precull_items[entry.precull_idx].has_omni_cube);
 					if (pre_omni_cube && max_shadows_used + 6 <= MAX_UPDATE_SHADOWS) {
-						static const Basis cube_face_bases[6] = {
-							Transform3D().looking_at(Vector3(+1, 0, 0), Vector3(0, -1, 0)).basis,
-							Transform3D().looking_at(Vector3(-1, 0, 0), Vector3(0, -1, 0)).basis,
-							Transform3D().looking_at(Vector3(0, -1, 0), Vector3(0, 0, -1)).basis,
-							Transform3D().looking_at(Vector3(0, +1, 0), Vector3(0, 0, +1)).basis,
-							Transform3D().looking_at(Vector3(0, 0, +1), Vector3(0, -1, 0)).basis,
-							Transform3D().looking_at(Vector3(0, 0, -1), Vector3(0, -1, 0)).basis,
-						};
+						const Basis *cube_face_bases = _get_cube_face_bases();
 						PositionalShadowPreCullItem &pre_item = positional_precull_items[entry.precull_idx];
 						Transform3D omni_xform = ins->transform;
 						omni_xform.orthonormalize();
