@@ -16,16 +16,25 @@ const TESTS: Array[String] = [
 	"alpha_overdraw",
 	"physics_3d",
 	"gdscript_hot_loop",
+	"gdscript_soa_loop",
+	"native_hot_loop",
 	"scene_tree_spawn",
+	"sprites_2d",
+	"alpha_overdraw_2d",
+	"physics_2d",
 ]
 
 const CSV_HEADER: String = "timestamp,label,test_id,renderer,mode,resolution,avg_ms,avg_fps,low_1pct_fps,render_cpu_ms,render_gpu_ms,physics_query_ms,draw_calls,objects"
+const SOA_COUNT: int = 16384
+const SOA_ITERS_PER_FRAME: int = 4
 
 var _vp_rid: RID
 var _renderer_name: String = "unknown"
 var _run_mode: String = "clean"
 var _res_str: String = "1280x720"
 var _history: Array[Dictionary] = []
+var _session_means_ms: Dictionary = {}
+var _session_loop_us: Dictionary = {}
 
 var _test_idx: int = 0
 var _pass_idx: int = 0
@@ -33,6 +42,7 @@ var _phase_frame: int = 0
 var _physics_ticks: int = 0
 
 var _stage_root: Node3D
+var _stage_2d: Node2D
 var _camera: Camera3D
 
 var _moving_meshes: Array[MeshInstance3D] = []
@@ -53,6 +63,20 @@ var _alpha_base_y: PackedFloat32Array = PackedFloat32Array()
 var _phys_bodies: Array[RigidBody3D] = []
 var _ray_params: PhysicsRayQueryParameters3D
 
+var _phys_bodies_2d: Array[RigidBody2D] = []
+var _ray_params_2d: PhysicsRayQueryParameters2D
+
+var _sprites_2d: Array[Sprite2D] = []
+var _sprite_anchors: PackedVector2Array = PackedVector2Array()
+var _sprite_phases: PackedFloat32Array = PackedFloat32Array()
+
+var _alpha_layers_2d: Array[Polygon2D] = []
+var _alpha_2d_base_pos: PackedVector2Array = PackedVector2Array()
+
+var _soa_positions: PackedVector3Array = PackedVector3Array()
+var _soa_velocities: PackedVector3Array = PackedVector3Array()
+var _soa_scalars: PackedFloat64Array = PackedFloat64Array()
+
 var _spawn_nodes: Array[Node3D] = []
 var _script_sink: float = 0.0
 
@@ -60,16 +84,61 @@ var _frame_times_ms: PackedFloat64Array = PackedFloat64Array()
 var _cpu_samples_ms: PackedFloat64Array = PackedFloat64Array()
 var _gpu_samples_ms: PackedFloat64Array = PackedFloat64Array()
 var _phys_query_samples_ms: PackedFloat64Array = PackedFloat64Array()
+var _loop_samples_us: PackedFloat64Array = PackedFloat64Array()
 
 var _pass_means_ms: PackedFloat64Array = PackedFloat64Array()
 var _pass_low1_fps: PackedFloat64Array = PackedFloat64Array()
 var _pass_cpu_ms: PackedFloat64Array = PackedFloat64Array()
 var _pass_gpu_ms: PackedFloat64Array = PackedFloat64Array()
 var _pass_phys_ms: PackedFloat64Array = PackedFloat64Array()
+var _pass_loop_us: PackedFloat64Array = PackedFloat64Array()
 
 var _draw_calls_sum: float = 0.0
 var _objects_sum: float = 0.0
 var _measured_frames_total: int = 0
+
+@native
+static func _soa_step_native(
+	frame_seed: int,
+	positions: PackedVector3Array,
+	velocities: PackedVector3Array,
+	scalars: PackedFloat64Array
+) -> float:
+	var count: int = positions.size()
+	var seed_f: float = float(frame_seed) * 0.001
+	var acc: float = 0.0
+	for i in range(count):
+		var s: float = sin(seed_f + float(i) * 0.017) * cos(float(i) * 0.013)
+		var v: Vector3 = velocities[i]
+		var p: Vector3 = positions[i] + v * (0.016 + s * 0.002)
+		var len: float = p.length()
+		if len > 64.0:
+			p = p.normalized() * 12.0
+		positions[i] = p
+		scalars[i] = sqrt(abs(s) + len * 0.01)
+		acc += scalars[i]
+	return acc
+
+static func _soa_step_gdscript(
+	frame_seed: int,
+	positions: PackedVector3Array,
+	velocities: PackedVector3Array,
+	scalars: PackedFloat64Array
+) -> float:
+	var count: int = positions.size()
+	var seed_f: float = float(frame_seed) * 0.001
+	var acc: float = 0.0
+	for i in range(count):
+		var s: float = sin(seed_f + float(i) * 0.017) * cos(float(i) * 0.013)
+		var v: Vector3 = velocities[i]
+		var p: Vector3 = positions[i] + v * (0.016 + s * 0.002)
+		var len: float = p.length()
+		if len > 64.0:
+			p = p.normalized() * 12.0
+		positions[i] = p
+		scalars[i] = sqrt(abs(s) + len * 0.01)
+		acc += scalars[i]
+	return acc
 
 func _ready() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
@@ -118,6 +187,20 @@ func _clear_stage() -> void:
 	_phys_bodies.clear()
 	_ray_params = null
 
+	_phys_bodies_2d.clear()
+	_ray_params_2d = null
+
+	_sprites_2d.clear()
+	_sprite_anchors.clear()
+	_sprite_phases.clear()
+
+	_alpha_layers_2d.clear()
+	_alpha_2d_base_pos.clear()
+
+	_soa_positions.clear()
+	_soa_velocities.clear()
+	_soa_scalars.clear()
+
 	_spawn_nodes.clear()
 	_camera = null
 
@@ -125,6 +208,11 @@ func _clear_stage() -> void:
 		remove_child(_stage_root)
 		_stage_root.queue_free()
 	_stage_root = null
+
+	if _stage_2d != null and is_instance_valid(_stage_2d):
+		remove_child(_stage_2d)
+		_stage_2d.queue_free()
+	_stage_2d = null
 
 func _begin_test(test_id: String) -> void:
 	_clear_stage()
@@ -141,10 +229,12 @@ func _begin_test(test_id: String) -> void:
 	_pass_cpu_ms.clear()
 	_pass_gpu_ms.clear()
 	_pass_phys_ms.clear()
+	_pass_loop_us.clear()
 
 	_cpu_samples_ms.clear()
 	_gpu_samples_ms.clear()
 	_phys_query_samples_ms.clear()
+	_loop_samples_us.clear()
 
 	_stage_root = Node3D.new()
 	_stage_root.name = "Stage_" + test_id
@@ -171,8 +261,17 @@ func _begin_test(test_id: String) -> void:
 			_build_physics_3d(rng)
 		"gdscript_hot_loop":
 			_build_minimal_light()
+		"gdscript_soa_loop", "native_hot_loop":
+			_build_minimal_light()
+			_init_soa_buffers(rng)
 		"scene_tree_spawn":
 			_build_minimal_light()
+		"sprites_2d":
+			_build_sprites_2d(rng)
+		"alpha_overdraw_2d":
+			_build_alpha_overdraw_2d(rng)
+		"physics_2d":
+			_build_physics_2d(rng)
 
 	print("[AEGIS SUITE] Running test %d/%d: %s" % [_test_idx + 1, TESTS.size(), test_id])
 
@@ -181,6 +280,23 @@ func _build_minimal_light() -> void:
 	sun.rotation = Vector3(-0.8, 0.5, 0.0)
 	sun.shadow_enabled = false
 	_stage_root.add_child(sun)
+
+func _init_soa_buffers(rng: RandomNumberGenerator) -> void:
+	_soa_positions.resize(SOA_COUNT)
+	_soa_velocities.resize(SOA_COUNT)
+	_soa_scalars.resize(SOA_COUNT)
+	for i in SOA_COUNT:
+		_soa_positions[i] = Vector3(
+			rng.randf_range(-20.0, 20.0),
+			rng.randf_range(-20.0, 20.0),
+			rng.randf_range(-20.0, 20.0)
+		)
+		_soa_velocities[i] = Vector3(
+			rng.randf_range(-3.0, 3.0),
+			rng.randf_range(-3.0, 3.0),
+			rng.randf_range(-3.0, 3.0)
+		)
+		_soa_scalars[i] = 0.0
 
 func _build_static_shadows(rng: RandomNumberGenerator) -> void:
 	var box_mesh := BoxMesh.new()
@@ -401,6 +517,112 @@ func _build_physics_3d(rng: RandomNumberGenerator) -> void:
 
 	_ray_params = PhysicsRayQueryParameters3D.create(Vector3(0.0, 24.0, 0.0), Vector3(0.0, -2.0, 0.0))
 
+func _build_sprites_2d(rng: RandomNumberGenerator) -> void:
+	_stage_2d = Node2D.new()
+	_stage_2d.name = "Stage2D_sprites"
+	add_child(_stage_2d)
+
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	img.fill(Color.WHITE)
+	var tex := ImageTexture.create_from_image(img)
+
+	const SPRITE_COUNT: int = 4000
+	_sprite_anchors.resize(SPRITE_COUNT)
+	_sprite_phases.resize(SPRITE_COUNT)
+	var w: float = float(target_resolution.x)
+	var h: float = float(target_resolution.y)
+	var inv_count: float = 1.0 / float(SPRITE_COUNT)
+
+	for i in SPRITE_COUNT:
+		var sp := Sprite2D.new()
+		sp.texture = tex
+		sp.modulate = Color.from_hsv(float(i) * inv_count, 0.75, 0.98, 0.9)
+		var anchor := Vector2(rng.randf_range(24.0, w - 24.0), rng.randf_range(24.0, h - 24.0))
+		sp.position = anchor
+		_stage_2d.add_child(sp)
+		_sprites_2d.append(sp)
+		_sprite_anchors[i] = anchor
+		_sprite_phases[i] = rng.randf_range(0.0, TAU)
+
+func _build_alpha_overdraw_2d(rng: RandomNumberGenerator) -> void:
+	_stage_2d = Node2D.new()
+	_stage_2d.name = "Stage2D_overdraw"
+	add_child(_stage_2d)
+
+	var w: float = float(target_resolution.x)
+	var h: float = float(target_resolution.y)
+	var hw: float = w * 0.46
+	var hh: float = h * 0.46
+	var pts := PackedVector2Array([
+		Vector2(-hw, -hh),
+		Vector2(hw, -hh),
+		Vector2(hw, hh),
+		Vector2(-hw, hh),
+	])
+
+	const LAYER_COUNT: int = 48
+	_alpha_2d_base_pos.resize(LAYER_COUNT)
+	for i in LAYER_COUNT:
+		var poly := Polygon2D.new()
+		poly.polygon = pts
+		poly.color = Color.from_hsv(float(i) / float(LAYER_COUNT), 0.7, 0.95, 0.08)
+		var base_pos := Vector2(
+			w * 0.5 + rng.randf_range(-18.0, 18.0),
+			h * 0.5 + rng.randf_range(-12.0, 12.0)
+		)
+		poly.position = base_pos
+		_stage_2d.add_child(poly)
+		_alpha_layers_2d.append(poly)
+		_alpha_2d_base_pos[i] = base_pos
+
+func _build_physics_2d(rng: RandomNumberGenerator) -> void:
+	_stage_2d = Node2D.new()
+	_stage_2d.name = "Stage2D_physics"
+	add_child(_stage_2d)
+
+	var w: float = float(target_resolution.x)
+	var h: float = float(target_resolution.y)
+	var wall_configs: Array[Array] = [
+		[Vector2(w * 0.5, h - 20.0), Vector2(w - 40.0, 32.0)],
+		[Vector2(w * 0.5, 20.0), Vector2(w - 40.0, 32.0)],
+		[Vector2(20.0, h * 0.5), Vector2(32.0, h - 40.0)],
+		[Vector2(w - 20.0, h * 0.5), Vector2(32.0, h - 40.0)],
+	]
+	for cfg in wall_configs:
+		var sb := StaticBody2D.new()
+		var cs := CollisionShape2D.new()
+		var rect := RectangleShape2D.new()
+		rect.size = cfg[1]
+		cs.shape = rect
+		sb.add_child(cs)
+		sb.position = cfg[0]
+		_stage_2d.add_child(sb)
+
+	var img := Image.create(18, 18, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.35, 0.82, 1.0, 1.0))
+	var tex := ImageTexture.create_from_image(img)
+
+	var body_shape := RectangleShape2D.new()
+	body_shape.size = Vector2(18.0, 18.0)
+
+	for i in 320:
+		var rb := RigidBody2D.new()
+		rb.can_sleep = false
+		var cs := CollisionShape2D.new()
+		cs.shape = body_shape
+		rb.add_child(cs)
+		var sp := Sprite2D.new()
+		sp.texture = tex
+		rb.add_child(sp)
+		rb.position = Vector2(
+			rng.randf_range(80.0, w - 80.0),
+			80.0 + float(i >> 5) * 34.0
+		)
+		_stage_2d.add_child(rb)
+		_phys_bodies_2d.append(rb)
+
+	_ray_params_2d = PhysicsRayQueryParameters2D.create(Vector2(w * 0.5, 40.0), Vector2(w * 0.5, h - 40.0))
+
 func _run_gdscript_hot_loop(frame_seed: int) -> void:
 	var arr := PackedFloat64Array()
 	arr.resize(2048)
@@ -441,34 +663,59 @@ func _run_scene_tree_spawn(frame_seed: int) -> void:
 func _physics_process(_delta: float) -> void:
 	if _test_idx >= TESTS.size():
 		return
-	if TESTS[_test_idx] != "physics_3d" or _ray_params == null:
-		return
 
-	_physics_ticks += 1
-	if (_physics_ticks % 20) == 0:
-		var count: int = _phys_bodies.size()
-		for i in count:
-			var rb: RigidBody3D = _phys_bodies[i]
-			var ang: float = float(_physics_ticks + i * 17) * 0.13
-			rb.apply_central_impulse(Vector3(cos(ang) * 4.2, 5.5, sin(ang) * 4.2))
+	var cur_test: String = TESTS[_test_idx]
+	if cur_test == "physics_3d" and _ray_params != null:
+		_physics_ticks += 1
+		if (_physics_ticks % 20) == 0:
+			var count: int = _phys_bodies.size()
+			for i in count:
+				var rb: RigidBody3D = _phys_bodies[i]
+				var ang: float = float(_physics_ticks + i * 17) * 0.13
+				rb.apply_central_impulse(Vector3(cos(ang) * 4.2, 5.5, sin(ang) * 4.2))
 
-	var space_state := get_world_3d().direct_space_state
-	var t0: int = Time.get_ticks_usec()
-	var hits: int = 0
-	for i in 256:
-		var gx: float = float((i & 15) - 8) * 2.3 + sin(float(_physics_ticks) * 0.05)
-		var gz: float = float((i >> 4) - 8) * 2.3 + cos(float(_physics_ticks) * 0.05)
-		_ray_params.from = Vector3(gx, 24.0, gz)
-		_ray_params.to = Vector3(gx, -2.0, gz)
-		if not space_state.intersect_ray(_ray_params).is_empty():
-			hits += 1
-	var query_ms: float = float(Time.get_ticks_usec() - t0) * 0.001
-	_script_sink = float(hits)
+		var space_state := get_world_3d().direct_space_state
+		var t0: int = Time.get_ticks_usec()
+		var hits: int = 0
+		for i in 256:
+			var gx: float = float((i & 15) - 8) * 2.3 + sin(float(_physics_ticks) * 0.05)
+			var gz: float = float((i >> 4) - 8) * 2.3 + cos(float(_physics_ticks) * 0.05)
+			_ray_params.from = Vector3(gx, 24.0, gz)
+			_ray_params.to = Vector3(gx, -2.0, gz)
+			if not space_state.intersect_ray(_ray_params).is_empty():
+				hits += 1
+		var query_ms: float = float(Time.get_ticks_usec() - t0) * 0.001
+		_script_sink = float(hits)
 
-	if _phase_frame > warmup_frames:
-		_phys_query_samples_ms.append(query_ms)
+		if _phase_frame > warmup_frames:
+			_phys_query_samples_ms.append(query_ms)
+	elif cur_test == "physics_2d" and _ray_params_2d != null and _stage_2d != null:
+		_physics_ticks += 1
+		if (_physics_ticks % 20) == 0:
+			var count2d: int = _phys_bodies_2d.size()
+			for i in count2d:
+				var rb2d: RigidBody2D = _phys_bodies_2d[i]
+				var ang2d: float = float(_physics_ticks + i * 17) * 0.13
+				rb2d.apply_central_impulse(Vector2(cos(ang2d) * 180.0, -260.0 + sin(ang2d) * 90.0))
 
-func _update_stage(test_id: String, theta: float, frame_seed: int) -> void:
+		var w: float = float(target_resolution.x)
+		var h: float = float(target_resolution.y)
+		var space_2d := _stage_2d.get_world_2d().direct_space_state
+		var t0_2d: int = Time.get_ticks_usec()
+		var hits_2d: int = 0
+		for i in 256:
+			var rx: float = 60.0 + (float(i) / 255.0) * (w - 120.0) + sin(float(_physics_ticks) * 0.05) * 8.0
+			_ray_params_2d.from = Vector2(rx, 40.0)
+			_ray_params_2d.to = Vector2(rx, h - 40.0)
+			if not space_2d.intersect_ray(_ray_params_2d).is_empty():
+				hits_2d += 1
+		var query_2d_ms: float = float(Time.get_ticks_usec() - t0_2d) * 0.001
+		_script_sink = float(hits_2d)
+
+		if _phase_frame > warmup_frames:
+			_phys_query_samples_ms.append(query_2d_ms)
+
+func _update_stage(test_id: String, theta: float, frame_seed: int, record_loop: bool) -> void:
 	match test_id:
 		"static_shadows":
 			_camera.rotation.y = theta
@@ -515,8 +762,40 @@ func _update_stage(test_id: String, theta: float, frame_seed: int) -> void:
 			_camera.look_at(Vector3(0.0, 3.0, 0.0), Vector3.UP)
 		"gdscript_hot_loop":
 			_run_gdscript_hot_loop(frame_seed)
+		"gdscript_soa_loop":
+			var t0: int = Time.get_ticks_usec()
+			var acc: float = 0.0
+			for k in SOA_ITERS_PER_FRAME:
+				acc += _soa_step_gdscript(frame_seed + k, _soa_positions, _soa_velocities, _soa_scalars)
+			var elapsed_us: int = Time.get_ticks_usec() - t0
+			_script_sink = acc
+			if record_loop:
+				_loop_samples_us.append(float(elapsed_us))
+		"native_hot_loop":
+			var t0: int = Time.get_ticks_usec()
+			var acc: float = 0.0
+			for k in SOA_ITERS_PER_FRAME:
+				acc += _soa_step_native(frame_seed + k, _soa_positions, _soa_velocities, _soa_scalars)
+			var elapsed_us: int = Time.get_ticks_usec() - t0
+			_script_sink = acc
+			if record_loop:
+				_loop_samples_us.append(float(elapsed_us))
 		"scene_tree_spawn":
 			_run_scene_tree_spawn(frame_seed)
+		"sprites_2d":
+			for i in _sprites_2d.size():
+				var p: float = _sprite_phases[i] + theta * 2.0
+				var a: Vector2 = _sprite_anchors[i]
+				var sp: Sprite2D = _sprites_2d[i]
+				sp.position = Vector2(a.x + cos(p) * 20.0, a.y + sin(p) * 20.0)
+				sp.rotation = p
+		"alpha_overdraw_2d":
+			for i in _alpha_layers_2d.size():
+				var b: Vector2 = _alpha_2d_base_pos[i]
+				var phase: float = theta * 2.0 + float(i) * 0.2
+				_alpha_layers_2d[i].position = Vector2(b.x + cos(phase) * 14.0, b.y + sin(phase) * 10.0)
+		"physics_2d":
+			pass
 
 func _process(delta: float) -> void:
 	if _test_idx >= TESTS.size():
@@ -527,13 +806,13 @@ func _process(delta: float) -> void:
 
 	if _phase_frame <= warmup_frames:
 		var wt: float = (float(_phase_frame) / float(maxi(warmup_frames, 1))) * TAU
-		_update_stage(test_id, wt, _phase_frame)
+		_update_stage(test_id, wt, _phase_frame, false)
 		return
 
 	var sample_idx: int = _phase_frame - warmup_frames - 1
 	if sample_idx < measure_frames:
 		var t: float = (float(sample_idx) / float(measure_frames)) * TAU
-		_update_stage(test_id, t, _pass_idx * measure_frames + sample_idx + 1)
+		_update_stage(test_id, t, _pass_idx * measure_frames + sample_idx + 1, true)
 
 		_frame_times_ms[sample_idx] = delta * 1000.0
 		if (sample_idx % 30) == 0 or sample_idx == measure_frames - 1:
@@ -551,6 +830,7 @@ func _process(delta: float) -> void:
 		_cpu_samples_ms.clear()
 		_gpu_samples_ms.clear()
 		_phys_query_samples_ms.clear()
+		_loop_samples_us.clear()
 		return
 
 	_finish_current_test(test_id)
@@ -559,6 +839,18 @@ func _process(delta: float) -> void:
 		_begin_test(TESTS[_test_idx])
 	else:
 		_clear_stage()
+		if _session_means_ms.has("gdscript_soa_loop") and _session_means_ms.has("native_hot_loop"):
+			var vm_ms: float = float(_session_means_ms["gdscript_soa_loop"])
+			var nat_ms: float = float(_session_means_ms["native_hot_loop"])
+			print("[AEGIS NATIVE FRAME] gdscript_soa_loop=%.4f ms vs native_hot_loop=%.4f ms (speedup=%.2fx)" % [
+				vm_ms, nat_ms, vm_ms / maxf(nat_ms, 0.0001)
+			])
+		if _session_loop_us.has("gdscript_soa_loop") and _session_loop_us.has("native_hot_loop"):
+			var vm_us: float = float(_session_loop_us["gdscript_soa_loop"])
+			var nat_us: float = float(_session_loop_us["native_hot_loop"])
+			print("[AEGIS NATIVE KERNEL] _soa_step_gdscript=%.1f us vs _soa_step_native=%.1f us (speedup=%.2fx)" % [
+				vm_us, nat_us, vm_us / maxf(nat_us, 0.001)
+			])
 		print("[AEGIS SUITE] All %d tests completed -> %s" % [TESTS.size(), log_path])
 		set_process(false)
 
@@ -579,15 +871,18 @@ func _commit_pass(test_id: String) -> void:
 	var pass_cpu: float = _mean(_cpu_samples_ms)
 	var pass_gpu: float = _mean(_gpu_samples_ms)
 	var pass_phys: float = _mean(_phys_query_samples_ms)
+	var pass_loop: float = _mean(_loop_samples_us)
 
 	_pass_means_ms.append(pass_mean)
 	_pass_low1_fps.append(pass_low1)
 	_pass_cpu_ms.append(pass_cpu)
 	_pass_gpu_ms.append(pass_gpu)
 	_pass_phys_ms.append(pass_phys)
+	_pass_loop_us.append(pass_loop)
 
-	print("[AEGIS PASS] test=%s %d/%d | mean=%.3f ms (%.1f FPS) | 1%%low=%.1f | rCPU=%.2f | rGPU=%.2f | physQ=%.3f ms" % [
-		test_id, _pass_idx + 1, pass_count, pass_mean, 1000.0 / maxf(pass_mean, 0.0001), pass_low1, pass_cpu, pass_gpu, pass_phys
+	var extra: String = (" | loop=%.1f us" % pass_loop) if pass_loop > 0.0 else ""
+	print("[AEGIS PASS] test=%s %d/%d | mean=%.3f ms (%.1f FPS) | 1%%low=%.1f | rCPU=%.2f | rGPU=%.2f | physQ=%.3f ms%s" % [
+		test_id, _pass_idx + 1, pass_count, pass_mean, 1000.0 / maxf(pass_mean, 0.0001), pass_low1, pass_cpu, pass_gpu, pass_phys, extra
 	])
 
 func _finish_current_test(test_id: String) -> void:
@@ -597,8 +892,12 @@ func _finish_current_test(test_id: String) -> void:
 	var mean_cpu: float = _mean(_pass_cpu_ms)
 	var mean_gpu: float = _mean(_pass_gpu_ms)
 	var mean_phys: float = _mean(_pass_phys_ms)
+	var mean_loop: float = _mean(_pass_loop_us)
 	var avg_draws: float = _draw_calls_sum / float(maxi(_measured_frames_total, 1))
 	var avg_objs: float = _objects_sum / float(maxi(_measured_frames_total, 1))
+	_session_means_ms[test_id] = mean_ms
+	if mean_loop > 0.0:
+		_session_loop_us[test_id] = mean_loop
 
 	var past_same: Array[Dictionary] = []
 	for row in _history:
@@ -608,8 +907,9 @@ func _finish_current_test(test_id: String) -> void:
 	var stamp: String = Time.get_datetime_string_from_system(false, true)
 	_append_csv_row(stamp, test_id, mean_ms, mean_fps, mean_low1, mean_cpu, mean_gpu, mean_phys, avg_draws, avg_objs)
 
-	print("[AEGIS TEST] test=%s label=%s | mean=%.4f ms (%.2f FPS) | 1%%low=%.2f | rCPU=%.3f | rGPU=%.3f | physQ=%.3f ms | draws=%.1f | objs=%.1f" % [
-		test_id, run_label, mean_ms, mean_fps, mean_low1, mean_cpu, mean_gpu, mean_phys, avg_draws, avg_objs
+	var extra: String = (" | loop=%.1f us" % mean_loop) if mean_loop > 0.0 else ""
+	print("[AEGIS TEST] test=%s label=%s | mean=%.4f ms (%.2f FPS) | 1%%low=%.2f | rCPU=%.3f | rGPU=%.3f | physQ=%.3f ms | draws=%.1f | objs=%.1f%s" % [
+		test_id, run_label, mean_ms, mean_fps, mean_low1, mean_cpu, mean_gpu, mean_phys, avg_draws, avg_objs, extra
 	])
 
 	if not past_same.is_empty():

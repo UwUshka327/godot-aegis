@@ -40,6 +40,9 @@
 #include "core/variant/container_type_validate.h"
 #include "core/variant/variant.h"
 
+#include <atomic>
+#include <memory>
+
 class GDScriptInstance;
 class GDScript;
 
@@ -362,8 +365,9 @@ private:
 	int _vararg_index = -1;
 	int _stack_size = 0;
 	int _instruction_args_size = 0;
-	std::shared_ptr<std::atomic<void *>> _native_fn = std::make_shared<std::atomic<void *>>(nullptr);
-	void *_native_lib = nullptr;
+	bool _is_native = false;
+	std::shared_ptr<std::atomic<void *>> _native_fn;
+	uint64_t _native_write_mask = 0;
 
 	SelfList<GDScriptFunction> function_list{ this };
 	mutable Variant nil;

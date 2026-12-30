@@ -33,7 +33,6 @@
 #include "gdscript.h"
 
 #include "core/object/class_db.h"
-#include "core/os/os.h"
 #include "core/variant/container_type_validate.h"
 
 bool GDScriptDataType::is_type_exact(const ContainerType &p_container_type) const {
@@ -241,7 +240,6 @@ GDScriptFunction::~GDScriptFunction() {
 
 	return_type.script_type_ref = Ref<Script>();
 
-	_native_lib = nullptr;
 	if (_native_fn) {
 		_native_fn->store(nullptr, std::memory_order_relaxed);
 	}

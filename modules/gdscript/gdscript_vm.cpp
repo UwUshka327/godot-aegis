@@ -30,6 +30,7 @@
 
 #include "gdscript.h"
 #include "gdscript_function.h"
+#include "_aegis/aegis_native_jit.h"
 #include "gdscript_helper.h"
 #include "gdscript_lambda_callable.h"
 
@@ -459,31 +460,28 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 	OPCODES_TABLE;
 
-	using NativeEntryFn = void (*)(const void *, void *);
-	NativeEntryFn active_native_fn = _native_fn ? reinterpret_cast<NativeEntryFn>(_native_fn->load(std::memory_order_acquire)) : nullptr;
-	if (unlikely(active_native_fn != nullptr && !p_state && p_argcount == _argument_count)) {
+	if (unlikely(_is_native && !p_state && p_argcount == _argument_count)) {
+		using NativeEntryFn = void (*)(const void *, void *);
+		NativeEntryFn active_native_fn = _native_fn ? reinterpret_cast<NativeEntryFn>(_native_fn->load(std::memory_order_acquire)) : nullptr;
+		if (unlikely(active_native_fn == nullptr)) {
+			goto skip_native_call;
+		}
+		struct NativeCallGuard {
+			std::atomic<int64_t> &cnt;
+			explicit NativeCallGuard(std::atomic<int64_t> &p_cnt) : cnt(p_cnt) {
+				cnt.fetch_add(1, std::memory_order_acq_rel);
+			}
+			~NativeCallGuard() {
+				cnt.fetch_sub(1, std::memory_order_release);
+			}
+		};
+		NativeCallGuard _native_guard(AegisNativeJIT::active_native_calls());
+		active_native_fn = reinterpret_cast<NativeEntryFn>(_native_fn->load(std::memory_order_acquire));
+		if (unlikely(active_native_fn == nullptr)) {
+			return call(p_instance, p_args, p_argcount, r_err, p_state);
+		}
 		r_err.error = Callable::CallError::CALL_OK;
-		struct NativeVec2 {
-			double x;
-			double y;
-		};
-		struct NativeVec3 {
-			double x;
-			double y;
-			double z;
-		};
-		struct NativeSlice {
-			void *ptr;
-			int64_t size;
-		};
-		union NativeVal {
-			int64_t i;
-			double f;
-			uint8_t b;
-			NativeVec2 v2;
-			NativeVec3 v3;
-			NativeSlice sl;
-		};
+		using NativeVal = AegisNativeJIT::Value;
 		NativeVal *nargs = _argument_count > 0 ? (NativeVal *)alloca(sizeof(NativeVal) * _argument_count) : nullptr;
 		bool args_ok = true;
 		for (int i = 0; i < _argument_count; i++) {
@@ -504,23 +502,29 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				const Vector3 *v = VariantInternal::get_vector3(p_args[i]);
 				nargs[i].v3 = { double(v->x), double(v->y), double(v->z) };
 			} else if (expected == Variant::PACKED_INT32_ARRAY && got == Variant::PACKED_INT32_ARRAY) {
+				const bool writes = (i < 64) && ((_native_write_mask & (uint64_t(1) << i)) != 0);
 				Vector<int32_t> *arr = VariantInternal::get_int32_array(const_cast<Variant *>(p_args[i]));
-				nargs[i].sl = { arr->ptrw(), arr->size() };
+				nargs[i].sl = { writes ? static_cast<void *>(arr->ptrw()) : const_cast<void *>(static_cast<const void *>(arr->ptr())), arr->size() };
 			} else if (expected == Variant::PACKED_INT64_ARRAY && got == Variant::PACKED_INT64_ARRAY) {
+				const bool writes = (i < 64) && ((_native_write_mask & (uint64_t(1) << i)) != 0);
 				Vector<int64_t> *arr = VariantInternal::get_int64_array(const_cast<Variant *>(p_args[i]));
-				nargs[i].sl = { arr->ptrw(), arr->size() };
+				nargs[i].sl = { writes ? static_cast<void *>(arr->ptrw()) : const_cast<void *>(static_cast<const void *>(arr->ptr())), arr->size() };
 			} else if (expected == Variant::PACKED_FLOAT32_ARRAY && got == Variant::PACKED_FLOAT32_ARRAY) {
+				const bool writes = (i < 64) && ((_native_write_mask & (uint64_t(1) << i)) != 0);
 				Vector<float> *arr = VariantInternal::get_float32_array(const_cast<Variant *>(p_args[i]));
-				nargs[i].sl = { arr->ptrw(), arr->size() };
+				nargs[i].sl = { writes ? static_cast<void *>(arr->ptrw()) : const_cast<void *>(static_cast<const void *>(arr->ptr())), arr->size() };
 			} else if (expected == Variant::PACKED_FLOAT64_ARRAY && got == Variant::PACKED_FLOAT64_ARRAY) {
+				const bool writes = (i < 64) && ((_native_write_mask & (uint64_t(1) << i)) != 0);
 				Vector<double> *arr = VariantInternal::get_float64_array(const_cast<Variant *>(p_args[i]));
-				nargs[i].sl = { arr->ptrw(), arr->size() };
+				nargs[i].sl = { writes ? static_cast<void *>(arr->ptrw()) : const_cast<void *>(static_cast<const void *>(arr->ptr())), arr->size() };
 			} else if (expected == Variant::PACKED_VECTOR2_ARRAY && got == Variant::PACKED_VECTOR2_ARRAY) {
+				const bool writes = (i < 64) && ((_native_write_mask & (uint64_t(1) << i)) != 0);
 				Vector<Vector2> *arr = VariantInternal::get_vector2_array(const_cast<Variant *>(p_args[i]));
-				nargs[i].sl = { arr->ptrw(), arr->size() };
+				nargs[i].sl = { writes ? static_cast<void *>(arr->ptrw()) : const_cast<void *>(static_cast<const void *>(arr->ptr())), arr->size() };
 			} else if (expected == Variant::PACKED_VECTOR3_ARRAY && got == Variant::PACKED_VECTOR3_ARRAY) {
+				const bool writes = (i < 64) && ((_native_write_mask & (uint64_t(1) << i)) != 0);
 				Vector<Vector3> *arr = VariantInternal::get_vector3_array(const_cast<Variant *>(p_args[i]));
-				nargs[i].sl = { arr->ptrw(), arr->size() };
+				nargs[i].sl = { writes ? static_cast<void *>(arr->ptrw()) : const_cast<void *>(static_cast<const void *>(arr->ptr())), arr->size() };
 			} else {
 				args_ok = false;
 				break;
@@ -545,6 +549,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			}
 		}
 	}
+skip_native_call:
 
 	if (!_code_ptr) {
 		return GDScriptHelper::construct_empty_value_for_data_type(return_type);

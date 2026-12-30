@@ -46,6 +46,7 @@ union Value {
 	Vec3 v3;
 	Slice sl;
 };
+static_assert(sizeof(Vec2) == 16 && sizeof(Vec3) == 24 && sizeof(Slice) == 16 && sizeof(Value) == 24, "AegisNativeJIT ABI layout mismatch");
 
 using EntryFn = void (*)(const Value *p_args, Value *r_ret);
 
@@ -147,6 +148,124 @@ inline String _union_field(Variant::Type p_t) {
 
 inline String _slice_unpack_expr(Variant::Type p_t, const String &p_slot) {
 	return _cpp_type(p_t) + "::from_raw(" + p_slot + ".sl.ptr, " + p_slot + ".sl.size)";
+}
+
+inline void _collect_written_params_expr(const GDScriptParser::ExpressionNode *p_expr, uint64_t &r_mask, const HashMap<StringName, int> &p_param_index) {
+	if (!p_expr) {
+		return;
+	}
+	if (p_expr->type == GDScriptParser::Node::ASSIGNMENT) {
+		const auto *as = static_cast<const GDScriptParser::AssignmentNode *>(p_expr);
+		if (as->assignee && as->assignee->type == GDScriptParser::Node::SUBSCRIPT) {
+			const GDScriptParser::ExpressionNode *root = static_cast<const GDScriptParser::SubscriptNode *>(as->assignee)->base;
+			while (root && root->type == GDScriptParser::Node::SUBSCRIPT) {
+				root = static_cast<const GDScriptParser::SubscriptNode *>(root)->base;
+			}
+			if (root && root->type == GDScriptParser::Node::IDENTIFIER) {
+				const auto *id = static_cast<const GDScriptParser::IdentifierNode *>(root);
+				if (const int *idx = p_param_index.getptr(id->name)) {
+					if (*idx >= 0 && *idx < 64) {
+						r_mask |= (uint64_t(1) << *idx);
+					}
+				}
+			}
+		}
+		_collect_written_params_expr(as->assignee, r_mask, p_param_index);
+		_collect_written_params_expr(as->assigned_value, r_mask, p_param_index);
+		return;
+	}
+	if (p_expr->type == GDScriptParser::Node::CALL) {
+		const auto *call = static_cast<const GDScriptParser::CallNode *>(p_expr);
+		for (const GDScriptParser::ExpressionNode *arg : call->arguments) {
+			if (arg && arg->type == GDScriptParser::Node::IDENTIFIER) {
+				const auto *id = static_cast<const GDScriptParser::IdentifierNode *>(arg);
+				if (const int *idx = p_param_index.getptr(id->name)) {
+					if (*idx >= 0 && *idx < 64) {
+						r_mask |= (uint64_t(1) << *idx);
+					}
+				}
+			}
+			_collect_written_params_expr(arg, r_mask, p_param_index);
+		}
+		return;
+	}
+	if (p_expr->type == GDScriptParser::Node::BINARY_OPERATOR) {
+		const auto *bin = static_cast<const GDScriptParser::BinaryOpNode *>(p_expr);
+		_collect_written_params_expr(bin->left_operand, r_mask, p_param_index);
+		_collect_written_params_expr(bin->right_operand, r_mask, p_param_index);
+		return;
+	}
+	if (p_expr->type == GDScriptParser::Node::UNARY_OPERATOR) {
+		_collect_written_params_expr(static_cast<const GDScriptParser::UnaryOpNode *>(p_expr)->operand, r_mask, p_param_index);
+		return;
+	}
+	if (p_expr->type == GDScriptParser::Node::TERNARY_OPERATOR) {
+		const auto *ter = static_cast<const GDScriptParser::TernaryOpNode *>(p_expr);
+		_collect_written_params_expr(ter->condition, r_mask, p_param_index);
+		_collect_written_params_expr(ter->true_expr, r_mask, p_param_index);
+		_collect_written_params_expr(ter->false_expr, r_mask, p_param_index);
+		return;
+	}
+	if (p_expr->type == GDScriptParser::Node::SUBSCRIPT) {
+		const auto *sub = static_cast<const GDScriptParser::SubscriptNode *>(p_expr);
+		_collect_written_params_expr(sub->base, r_mask, p_param_index);
+		_collect_written_params_expr(sub->index, r_mask, p_param_index);
+		return;
+	}
+	if (p_expr->type == GDScriptParser::Node::CAST) {
+		_collect_written_params_expr(static_cast<const GDScriptParser::CastNode *>(p_expr)->operand, r_mask, p_param_index);
+	}
+}
+
+inline void _collect_written_params_suite(const GDScriptParser::SuiteNode *p_suite, uint64_t &r_mask, const HashMap<StringName, int> &p_param_index) {
+	if (!p_suite) {
+		return;
+	}
+	for (const GDScriptParser::Node *st : p_suite->statements) {
+		switch (st->type) {
+			case GDScriptParser::Node::VARIABLE:
+				_collect_written_params_expr(static_cast<const GDScriptParser::VariableNode *>(st)->initializer, r_mask, p_param_index);
+				break;
+			case GDScriptParser::Node::IF: {
+				const auto *n = static_cast<const GDScriptParser::IfNode *>(st);
+				_collect_written_params_expr(n->condition, r_mask, p_param_index);
+				_collect_written_params_suite(n->true_block, r_mask, p_param_index);
+				_collect_written_params_suite(n->false_block, r_mask, p_param_index);
+			} break;
+			case GDScriptParser::Node::WHILE: {
+				const auto *n = static_cast<const GDScriptParser::WhileNode *>(st);
+				_collect_written_params_expr(n->condition, r_mask, p_param_index);
+				_collect_written_params_suite(n->loop, r_mask, p_param_index);
+			} break;
+			case GDScriptParser::Node::FOR: {
+				const auto *n = static_cast<const GDScriptParser::ForNode *>(st);
+				_collect_written_params_expr(n->list, r_mask, p_param_index);
+				_collect_written_params_suite(n->loop, r_mask, p_param_index);
+			} break;
+			case GDScriptParser::Node::RETURN:
+				_collect_written_params_expr(static_cast<const GDScriptParser::ReturnNode *>(st)->return_value, r_mask, p_param_index);
+				break;
+			default:
+				if (st->is_expression()) {
+					_collect_written_params_expr(static_cast<const GDScriptParser::ExpressionNode *>(st), r_mask, p_param_index);
+				}
+				break;
+		}
+	}
+}
+
+inline uint64_t compute_param_write_mask(const GDScriptParser::FunctionNode *p_func, const GDScriptParser::ClassNode *p_owner_class) {
+	if (!p_func) {
+		return ~uint64_t(0);
+	}
+	HashMap<StringName, int> param_index;
+	for (uint32_t i = 0; i < p_func->parameters.size(); i++) {
+		param_index.insert(p_func->parameters[i]->identifier->name, int(i));
+	}
+	uint64_t mask = 0;
+	_collect_written_params_suite(p_func->body, mask, param_index);
+	(void)p_owner_class;
+	return mask;
 }
 struct Emitter {
 	StringBuilder out;
@@ -451,7 +570,17 @@ struct Emitter {
 					r_code = "std::" + String(fn) + "(static_cast<double>(" + a0 + "), static_cast<double>(" + a1 + "))";
 					return true;
 				}
+				auto is_scalar_num = [](const GDScriptParser::ExpressionNode *p_arg) -> bool {
+					if (!p_arg || !p_arg->type_constraint.is_set()) {
+						return false;
+					}
+					const Variant::Type t = p_arg->type_constraint.builtin_type;
+					return t == Variant::INT || t == Variant::FLOAT;
+				};
 				if (call->arguments.size() == 2 && (fn == SNAME("min") || fn == SNAME("max"))) {
+					if (!is_scalar_num(call->arguments[0]) || !is_scalar_num(call->arguments[1])) {
+						return fail_at(p_expr->start_line, vformat("'%s()' only supports int/float arguments", String(fn)));
+					}
 					String a0, a1;
 					if (!emit_expr(call->arguments[0], a0) || !emit_expr(call->arguments[1], a1)) {
 						return false;
@@ -460,6 +589,9 @@ struct Emitter {
 					return true;
 				}
 				if (call->arguments.size() == 3 && (fn == SNAME("clamp") || fn == SNAME("lerp"))) {
+					if (!is_scalar_num(call->arguments[0]) || !is_scalar_num(call->arguments[1]) || !is_scalar_num(call->arguments[2])) {
+						return fail_at(p_expr->start_line, vformat("'%s()' only supports int/float arguments", String(fn)));
+					}
 					String a0, a1, a2;
 					if (!emit_expr(call->arguments[0], a0) || !emit_expr(call->arguments[1], a1) || !emit_expr(call->arguments[2], a2)) {
 						return false;
@@ -597,7 +729,7 @@ struct Emitter {
 					String it_var = "v_" + String(n->variable->name);
 					out += "const int64_t " + to_var + " = " + r_to + ";\n";
 					out += "const int64_t " + step_var + " = " + r_step + ";\n";
-					out += "for (int64_t " + it_var + " = " + r_from + "; (" + step_var + " > 0 ? " + it_var + " < " + to_var + " : " + it_var + " > " + to_var + "); " + it_var + " += " + step_var + ") {\n";
+					out += "for (int64_t " + it_var + " = " + r_from + "; " + step_var + " != 0 && (" + step_var + " > 0 ? " + it_var + " < " + to_var + " : " + it_var + " > " + to_var + "); " + it_var + " += " + step_var + ") {\n";
 					if (!emit_suite(n->loop, p_ret_type)) {
 						return false;
 					}
@@ -649,7 +781,7 @@ inline bool _validate_signature(const GDScriptParser::FunctionNode *p_func, Stri
 	}
 	for (const GDScriptParser::ParameterNode *param : p_func->parameters) {
 		const GDScriptParser::DataType param_type = _resolve_param_type(param);
-		if (!_is_supported_type(param_type, false)) {
+		if (!_is_supported_type(param_type, false) || param->initializer != nullptr) {
 			r_err = vformat(TTR("Parameter '%s' must have an explicit supported type without default value."), String(param->identifier->name));
 			return false;
 		}
@@ -708,6 +840,9 @@ inline String _cpp_prelude() {
 	s += "  double length_squared() const { return AegisVec2(*this).length_squared(); }\n";
 	s += "  double length() const { return AegisVec2(*this).length(); }\n";
 	s += "  AegisVec2 normalized() const { return AegisVec2(*this).normalized(); }\n";
+	s += "  double dot(const AegisVec2 &r) const { return AegisVec2(*this).dot(r); }\n";
+	s += "  double cross(const AegisVec2 &r) const { return AegisVec2(*this).cross(r); }\n";
+	s += "  double distance_to(const AegisVec2 &r) const { return AegisVec2(*this).distance_to(r); }\n";
 	s += "};\n";
 	s += "struct AegisPackedVec3 {\n";
 	s += "  AegisReal x, y, z;\n";
@@ -722,13 +857,16 @@ inline String _cpp_prelude() {
 	s += "  double length_squared() const { return AegisVec3(*this).length_squared(); }\n";
 	s += "  double length() const { return AegisVec3(*this).length(); }\n";
 	s += "  AegisVec3 normalized() const { return AegisVec3(*this).normalized(); }\n";
+	s += "  double dot(const AegisVec3 &r) const { return AegisVec3(*this).dot(r); }\n";
+	s += "  AegisVec3 cross(const AegisVec3 &r) const { return AegisVec3(*this).cross(r); }\n";
+	s += "  double distance_to(const AegisVec3 &r) const { return AegisVec3(*this).distance_to(r); }\n";
 	s += "};\n";
 	s += "struct AegisRawSlice { void *ptr; int64_t size; };\n";
 	s += "template <typename T> struct AegisSlice {\n";
 	s += "  T *ptr; int64_t size;\n";
 	s += "  static AegisSlice from_raw(void *p, int64_t n) { return {static_cast<T *>(p), n}; }\n";
 #ifdef DEBUG_ENABLED
-	s += "  T &at(int64_t i) { thread_local T dummy{}; return (i >= 0 && i < size) ? ptr[i] : dummy; }\n";
+	s += "  T &at(int64_t i) { thread_local T dummy{}; if (i >= 0 && i < size) { return ptr[i]; } dummy = T{}; return dummy; }\n";
 #else
 	s += "  T &at(int64_t i) { return ptr[i]; }\n";
 #endif
@@ -736,9 +874,9 @@ inline String _cpp_prelude() {
 	s += "union AegisVal { int64_t i; double f; uint8_t b; AegisVec2 v2; AegisVec3 v3; AegisRawSlice sl; };\n";
 	s += "inline int64_t aegis_abs(int64_t v) { return v < 0 ? -v : v; }\n";
 	s += "inline double aegis_abs(double v) { return std::fabs(v); }\n";
-	s += "template <typename A, typename B> inline auto aegis_min(A a, B b) { return a < b ? a : b; }\n";
-	s += "template <typename A, typename B> inline auto aegis_max(A a, B b) { return a > b ? a : b; }\n";
-	s += "template <typename V, typename Lo, typename Hi> inline auto aegis_clamp(V v, Lo lo, Hi hi) { return v < lo ? lo : (v > hi ? hi : v); }\n";
+	s += "template <typename A, typename B> inline auto aegis_min(A a, B b) -> decltype(a < b ? a : b) { return a < b ? a : b; }\n";
+	s += "template <typename A, typename B> inline auto aegis_max(A a, B b) -> decltype(a > b ? a : b) { return a > b ? a : b; }\n";
+	s += "template <typename V, typename Lo, typename Hi> inline auto aegis_clamp(V v, Lo lo, Hi hi) -> decltype(v < lo ? lo : (v > hi ? hi : v)) { return v < lo ? lo : (v > hi ? hi : v); }\n";
 	s += "inline double aegis_lerp(double a, double b, double t) { return a + (b - a) * t; }\n";
 	s += "#endif // AEGIS_PRELUDE_INCLUDED\n";
 	s += "#ifdef AEGIS_STATIC_LINK\n";
@@ -760,10 +898,13 @@ struct AsyncJob {
 	String res_src_dir;
 	String res_src_path;
 	String res_bin_dir;
-	String res_lib_path;
 	String manifest_key;
-	std::shared_ptr<std::atomic<void *>> target_fn;
 };
+
+inline std::atomic<int64_t> &active_native_calls() {
+	static std::atomic<int64_t> counter{ 0 };
+	return counter;
+}
 
 inline Mutex &cache_mutex() {
 	static Mutex mtx;
@@ -827,6 +968,9 @@ inline void unload_unused_libraries(const HashSet<String> &p_active_hashes = Has
 			}
 			slots.resize(last);
 		}
+	}
+	while (active_native_calls().load(std::memory_order_acquire) > 0) {
+		OS::get_singleton()->delay_usec(50);
 	}
 	Vector<String> to_remove;
 	for (const KeyValue<String, void *> &E : loaded_libs()) {
@@ -947,20 +1091,29 @@ inline String _find_android_ndk_clang(const String &p_target_plat) {
 		}
 	}
 #ifdef WINDOWS_ENABLED
-	const String host_tag = "windows-x86_64";
 	const String suffix = ".cmd";
-#elif defined(MACOS_ENABLED)
-	const String host_tag = "darwin-x86_64";
-	const String suffix = "";
 #else
-	const String host_tag = "linux-x86_64";
 	const String suffix = "";
 #endif
 	for (const String &root : ndk_roots) {
-		const String bin = root.path_join("toolchains/llvm/prebuilt").path_join(host_tag).path_join("bin").path_join(triple + suffix);
-		if (FileAccess::exists(bin)) {
-			return bin;
+		const String prebuilt_dir = root.path_join("toolchains/llvm/prebuilt");
+		Ref<DirAccess> pda = DirAccess::open(prebuilt_dir);
+		if (pda.is_null()) {
+			continue;
 		}
+		pda->list_dir_begin();
+		String host_tag = pda->get_next();
+		while (!host_tag.is_empty()) {
+			if (pda->current_is_dir() && !host_tag.begins_with(".")) {
+				const String bin = prebuilt_dir.path_join(host_tag).path_join("bin").path_join(triple + suffix);
+				if (FileAccess::exists(bin)) {
+					pda->list_dir_end();
+					return bin;
+				}
+			}
+			host_tag = pda->get_next();
+		}
+		pda->list_dir_end();
 	}
 	return String();
 }
@@ -978,7 +1131,10 @@ inline bool generate_static_registry(const String &p_src_dir, const String &p_ou
 	String fname = da->get_next();
 	while (!fname.is_empty()) {
 		if (!da->current_is_dir() && fname.ends_with(".cpp") && !fname.begins_with("aegis_static_registry")) {
-			hashes.push_back(fname.get_basename());
+			const String base = fname.get_basename();
+			if (base.is_valid_ascii_identifier() || (!base.is_empty() && ("u_" + base).is_valid_ascii_identifier())) {
+				hashes.push_back(base);
+			}
 		}
 		fname = da->get_next();
 	}
@@ -988,11 +1144,15 @@ inline bool generate_static_registry(const String &p_src_dir, const String &p_ou
 	}
 	hashes.sort();
 	StringBuilder reg;
+	reg += "#include <cmath>\n#include <cstdint>\n";
 	reg += "#define AEGIS_STATIC_LINK 1\n";
 	for (const String &h : hashes) {
+		reg += "namespace aegis_unit_" + h + " {\n";
+		reg += "#undef AEGIS_PRELUDE_INCLUDED\n";
 		reg += "#define AEGIS_UNIT_HASH aegis_entry_" + h + "\n";
 		reg += "#include \"" + h + ".cpp\"\n";
 		reg += "#undef AEGIS_UNIT_HASH\n";
+		reg += "} // namespace aegis_unit_" + h + "\n";
 	}
 	reg += "namespace AegisNativeJIT {\n";
 	reg += "using EntryFn = void (*)(const union Value *p_args, union Value *r_ret);\n";
@@ -1000,7 +1160,7 @@ inline bool generate_static_registry(const String &p_src_dir, const String &p_ou
 	reg += "static struct AegisStaticAutoReg {\n";
 	reg += "  AegisStaticAutoReg() {\n";
 	for (const String &h : hashes) {
-		reg += "    register_static_entry(\"" + h + "\", reinterpret_cast<EntryFn>(&aegis_entry_" + h + "));\n";
+		reg += "    register_static_entry(\"" + h + "\", reinterpret_cast<EntryFn>(&aegis_unit_" + h + "::aegis_entry_" + h + "));\n";
 	}
 	reg += "  }\n";
 	reg += "} _aegis_static_auto_reg;\n";
@@ -1111,11 +1271,18 @@ inline bool _build_and_load(const AsyncJob &p_job, CompiledUnit &r_unit, String 
 		String build_log;
 #ifdef WINDOWS_ENABLED
 		const String cmd_path = p_job.dir.path_join("build_" + p_job.hash + ".cmd");
-		const String vs_cache = p_job.dir.path_join("vs_path.txt");
 		String cmd_src;
+		if (!p_job.hash.is_valid_hex_number(false)) {
+			if (r_err) {
+				*r_err = TTR("Invalid native unit hash.");
+			}
+			return false;
+		}
+		const String safe_dir = p_job.dir.replace("/", "\\").replace("%", "%%");
 		cmd_src += "@echo off\r\n";
+		cmd_src += "setlocal DisableDelayedExpansion\r\n";
 		cmd_src += "chcp 65001 >nul\r\n";
-		cmd_src += "cd /d \"" + p_job.dir.replace("/", "\\") + "\"\r\n";
+		cmd_src += "cd /d \"" + safe_dir + "\"\r\n";
 		cmd_src += "where cl.exe >nul 2>nul\r\n";
 		cmd_src += "if not errorlevel 1 goto :run_cl\r\n";
 		cmd_src += "set \"VS_DIR=\"\r\n";
@@ -1180,10 +1347,11 @@ inline bool _build_and_load(const AsyncJob &p_job, CompiledUnit &r_unit, String 
 
 	if (FileAccess::exists(p_job.lib_path)) {
 		DirAccess::make_dir_recursive_absolute(p_job.res_bin_dir);
-		if (!FileAccess::exists(p_job.res_lib_path)) {
+		const String abs_res_lib = p_job.res_bin_dir.path_join(p_job.lib_name);
+		if (!FileAccess::exists(abs_res_lib)) {
 			PackedByteArray built_bytes = FileAccess::get_file_as_bytes(p_job.lib_path);
 			if (!built_bytes.is_empty()) {
-				Ref<FileAccess> res_out = FileAccess::open(p_job.res_bin_dir.path_join(p_job.lib_name), FileAccess::WRITE);
+				Ref<FileAccess> res_out = FileAccess::open(abs_res_lib, FileAccess::WRITE);
 				if (res_out.is_valid()) {
 					res_out->store_buffer(built_bytes);
 					res_out->flush();
@@ -1315,16 +1483,20 @@ inline bool compile_function(const GDScriptParser::FunctionNode *p_func, const G
 	em.peer_native_fns = &peer_names;
 	em.out += _cpp_prelude();
 
-	for (const GDScriptParser::FunctionNode *pf : peers) {
-		em.out += "static " + _cpp_type(pf->return_type_constraint.builtin_type) + " fn_" + String(pf->identifier->name) + "(";
-		for (uint32_t i = 0; i < pf->parameters.size(); i++) {
+	auto make_sig = [](const GDScriptParser::FunctionNode *p_fn) -> String {
+		String sig = "static " + _cpp_type(p_fn->return_type_constraint.builtin_type) + " fn_" + String(p_fn->identifier->name) + "(";
+		for (uint32_t i = 0; i < p_fn->parameters.size(); i++) {
 			if (i > 0) {
-				em.out += ", ";
+				sig += ", ";
 			}
-			const auto *prm = pf->parameters[i];
-			em.out += _cpp_type(_resolve_param_type(prm).builtin_type) + " v_" + String(prm->identifier->name);
+			const auto *prm = p_fn->parameters[i];
+			sig += _cpp_type(_resolve_param_type(prm).builtin_type) + " v_" + String(prm->identifier->name);
 		}
-		em.out += ");\n";
+		return sig + ")";
+	};
+
+	for (const GDScriptParser::FunctionNode *pf : peers) {
+		em.out += make_sig(pf) + ";\n";
 	}
 
 	for (const GDScriptParser::FunctionNode *pf : peers) {
@@ -1336,28 +1508,10 @@ inline bool compile_function(const GDScriptParser::FunctionNode *p_func, const G
 				const String detail = fn_em.failed_detail.is_empty() ? String("unsupported construct") : fn_em.failed_detail;
 				return fail(vformat("%s: %s (line %d)", TTR("Function body contains an unsupported statement, expression, or type."), detail, fn_em.failed_line));
 			}
-			em.out += "static " + _cpp_type(rt) + " fn_" + String(pf->identifier->name) + "(";
-			for (uint32_t i = 0; i < pf->parameters.size(); i++) {
-				if (i > 0) {
-					em.out += ", ";
-				}
-				const auto *prm = pf->parameters[i];
-				em.out += _cpp_type(_resolve_param_type(prm).builtin_type) + " v_" + String(prm->identifier->name);
-			}
-			em.out += (rt == Variant::NIL) ? ") {}\n" : ") { return {}; }\n";
+			em.out += make_sig(pf) + ((rt == Variant::NIL) ? " {}\n" : " { return {}; }\n");
 			continue;
 		}
-		em.out += "static " + _cpp_type(rt) + " fn_" + String(pf->identifier->name) + "(";
-		for (uint32_t i = 0; i < pf->parameters.size(); i++) {
-			if (i > 0) {
-				em.out += ", ";
-			}
-			const auto *prm = pf->parameters[i];
-			em.out += _cpp_type(_resolve_param_type(prm).builtin_type) + " v_" + String(prm->identifier->name);
-		}
-		em.out += ") {\n";
-		em.out += fn_em.out.as_string();
-		em.out += "}\n";
+		em.out += make_sig(pf) + " {\n" + fn_em.out.as_string() + "}\n";
 	}
 
 	const Variant::Type ret_t = p_func->return_type_constraint.builtin_type;
@@ -1508,9 +1662,7 @@ inline bool compile_function(const GDScriptParser::FunctionNode *p_func, const G
 	job->res_src_dir = res_src_dir;
 	job->res_src_path = res_src_path;
 	job->res_bin_dir = res_bin_dir;
-	job->res_lib_path = res_lib_path;
 	job->manifest_key = p_script_path + "::" + String(p_func->identifier->name);
-	job->target_fn = p_target_slot;
 	WorkerThreadPool::get_singleton()->add_native_task(&_run_async_job, job, false, "AegisNativeCompile");
 #endif
 	return true;

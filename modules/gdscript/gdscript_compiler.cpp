@@ -2538,14 +2538,16 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
 	gd_function->method_info = method_info;
 
 	if (p_func && p_func->is_native) {
+		gd_function->_is_native = true;
+		gd_function->_native_fn = std::make_shared<std::atomic<void *>>(nullptr);
 		AegisNativeJIT::CompiledUnit unit;
 		String native_err;
 		const String script_path = p_script ? p_script->get_path() : String();
 		const GDScriptParser::ClassNode *owner_cls = parser ? parser->get_tree() : nullptr;
+		gd_function->_native_write_mask = AegisNativeJIT::compute_param_write_mask(p_func, owner_cls);
 		if (AegisNativeJIT::compile_function(p_func, owner_cls, script_path, gd_function->_native_fn, unit, &native_err)) {
 			if (unit.fn) {
 				gd_function->_native_fn->store(reinterpret_cast<void *>(unit.fn), std::memory_order_release);
-				gd_function->_native_lib = unit.lib_handle;
 			}
 		} else {
 			WARN_PRINT(vformat(TTR("@native fallback to GDScriptVM in '%s': %s"), String(func_name), native_err));
