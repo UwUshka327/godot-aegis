@@ -46,7 +46,7 @@ void GodotBody2D::update_mass_properties() {
 
 	switch (mode) {
 		case PS2DE::BODY_MODE_RIGID: {
-			static LocalVector<real_t> shape_areas;
+			thread_local LocalVector<real_t> shape_areas;
 			shape_areas.resize(get_shape_count());
 			real_t total_area = 0;
 			int enabled_shape_count = 0;

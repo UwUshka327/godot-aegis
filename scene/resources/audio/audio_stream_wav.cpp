@@ -878,18 +878,22 @@ Ref<AudioStreamWAV> AudioStreamWAV::load_from_buffer(const Vector<uint8_t> &p_st
 			uint32_t offset = file->get_32();
 			file->get_32(); // Skip block size.
 
-			uint64_t data_start_pos = file_pos + 8 + offset;
+			ERR_FAIL_COND_V_MSG(chunksize < 8 || offset > chunksize - 8, Ref<AudioStreamWAV>(), "Invalid SSND chunk size or offset in AIFF file.");
+			uint64_t data_start_pos = uint64_t(file_pos) + 8 + offset;
 			ERR_FAIL_COND_V_MSG(data_start_pos >= file_size, Ref<AudioStreamWAV>(), "Sound data in SSND chunk starts after end of file.");
 			if (offset) {
 				file->seek(data_start_pos);
 			}
 
-			int64_t frames_in_chunk = (chunksize - 8 - offset) / (format_bits / 8) / format_channels;
-			int64_t frames_to_end = (file_size - data_start_pos) / (format_bits / 8) / format_channels;
+			const int64_t frame_bytes = int64_t(format_bits / 8) * format_channels;
+			ERR_FAIL_COND_V(frame_bytes <= 0, Ref<AudioStreamWAV>());
+			int64_t frames_in_chunk = int64_t(chunksize - 8 - offset) / frame_bytes;
+			int64_t frames_to_end = int64_t(file_size - data_start_pos) / frame_bytes;
 			if (frames > frames_in_chunk || frames > frames_to_end) {
 				WARN_PRINT("SSND chunk size is smaller than expected. Proceeding with actual frame count.");
 				frames = MIN(frames_in_chunk, frames_to_end);
 			}
+			ERR_FAIL_COND_V(frames < 0, Ref<AudioStreamWAV>());
 
 			ERR_FAIL_COND_V(data.resize(frames * format_channels) != OK, Ref<AudioStreamWAV>());
 
@@ -920,6 +924,7 @@ Ref<AudioStreamWAV> AudioStreamWAV::load_from_buffer(const Vector<uint8_t> &p_st
 						}
 					}
 				} else { // Integer.
+					ERR_FAIL_COND_V(format_bits <= 0 || format_bits > 32, Ref<AudioStreamWAV>());
 					for (int64_t i = 0; i < frames * format_channels; i++) {
 						uint32_t s = 0;
 						for (int b = 0; b < format_bits / 8; b++) {
@@ -1050,14 +1055,14 @@ Ref<AudioStreamWAV> AudioStreamWAV::load_from_buffer(const Vector<uint8_t> &p_st
 			}
 		}
 
-		for (CharString aiff_text_chunk : { "NAME", "AUTH", "(c) ", "ANNO" }) {
+		for (const char *aiff_text_chunk : { "NAME", "AUTH", "(c) ", "ANNO" }) {
 			static const HashMap<String, String> tag_id_remaps = {
 				{ "NAME", "title" },
 				{ "AUTH", "author" },
 				{ "(c) ", "copyright" },
 				{ "ANNO", "comment" },
 			};
-			if (!strcmp(chunk_id, aiff_text_chunk.ptr())) { // AIFF text chunk.
+			if (!strcmp(chunk_id, aiff_text_chunk)) { // AIFF text chunk.
 				LocalVector<char> tag_text;
 				tag_text.resize(chunksize);
 				uint8_t *tag_text_ptr = (uint8_t *)tag_text.ptr();
@@ -1066,7 +1071,7 @@ Ref<AudioStreamWAV> AudioStreamWAV::load_from_buffer(const Vector<uint8_t> &p_st
 				String tag_value;
 				tag_value.append_utf8(tag_text.ptr(), chunksize);
 
-				tags[tag_id_remaps[aiff_text_chunk.ptr()]] = tag_value;
+				tags[tag_id_remaps[aiff_text_chunk]] = tag_value;
 			}
 		}
 

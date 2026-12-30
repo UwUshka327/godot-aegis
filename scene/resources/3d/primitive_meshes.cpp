@@ -64,6 +64,13 @@ _FORCE_INLINE_ uint32_t _float_to_canonical_bits(float p_val) {
 	memcpy(&bits, &normalized, sizeof(uint32_t));
 	return bits;
 }
+
+template <typename T>
+_FORCE_INLINE_ bool _pack_shared_key(Vector<uint8_t> &r_key, const T &p_key) {
+	r_key.resize(sizeof(T));
+	memcpy(r_key.ptrw(), &p_key, sizeof(T));
+	return true;
+}
 } // namespace
 
 void PrimitiveMesh::_detach_shared_mesh() const {
@@ -97,8 +104,12 @@ void PrimitiveMesh::_update() const {
 
 	if (can_share) {
 		if (using_shared_mesh && shared_mesh_key_hash == key_hash && mesh.is_valid()) {
-			pending_request = false;
-			return;
+			MutexLock lock(shared_primitive_mutex);
+			const Vector<uint8_t> *existing_key = shared_primitive_keys.getptr(key_hash);
+			if (existing_key && *existing_key == shared_key) {
+				pending_request = false;
+				return;
+			}
 		}
 
 		bool found_shared = false;
@@ -230,18 +241,37 @@ void PrimitiveMesh::_update() const {
 	pending_request = false;
 
 	if (can_share && material.is_null() && custom_aabb == AABB()) {
-		MutexLock lock(shared_primitive_mutex);
-		if (!shared_primitive_cache.has(key_hash)) {
-			SharedPrimitiveEntry entry;
-			entry.rid = mesh;
-			entry.aabb = aabb;
-			entry.array_len = array_len;
-			entry.index_array_len = index_array_len;
-			entry.ref_count = 1;
-			shared_primitive_cache.insert(key_hash, entry);
-			shared_primitive_keys.insert(key_hash, shared_key);
-			using_shared_mesh = true;
-			shared_mesh_key_hash = key_hash;
+		RID replace_rid;
+		{
+			MutexLock lock(shared_primitive_mutex);
+			HashMap<uint64_t, SharedPrimitiveEntry>::Iterator E = shared_primitive_cache.find(key_hash);
+			if (!E) {
+				SharedPrimitiveEntry entry;
+				entry.rid = mesh;
+				entry.aabb = aabb;
+				entry.array_len = array_len;
+				entry.index_array_len = index_array_len;
+				entry.ref_count = 1;
+				shared_primitive_cache.insert(key_hash, entry);
+				shared_primitive_keys.insert(key_hash, shared_key);
+				using_shared_mesh = true;
+				shared_mesh_key_hash = key_hash;
+			} else {
+				const Vector<uint8_t> *existing_key = shared_primitive_keys.getptr(key_hash);
+				if (existing_key && *existing_key == shared_key) {
+					replace_rid = mesh;
+					E->value.ref_count++;
+					const_cast<PrimitiveMesh *>(this)->mesh = E->value.rid;
+					aabb = E->value.aabb;
+					array_len = E->value.array_len;
+					index_array_len = E->value.index_array_len;
+					using_shared_mesh = true;
+					shared_mesh_key_hash = key_hash;
+				}
+			}
+		}
+		if (replace_rid.is_valid()) {
+			RenderingServer::get_singleton()->free_rid(replace_rid);
 		}
 	}
 
@@ -553,9 +583,7 @@ bool CapsuleMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
 	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
 	key.texel_size_bits = _float_to_canonical_bits(texel_size);
 
-	r_key.resize(sizeof(KeyData));
-	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
-	return true;
+	return _pack_shared_key(r_key, key);
 }
 
 void CapsuleMesh::_create_mesh_array(Array &p_arr) const {
@@ -896,9 +924,7 @@ bool BoxMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
 	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
 	key.texel_size_bits = _float_to_canonical_bits(texel_size);
 
-	r_key.resize(sizeof(KeyData));
-	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
-	return true;
+	return _pack_shared_key(r_key, key);
 }
 
 void BoxMesh::_create_mesh_array(Array &p_arr) const {
@@ -1280,9 +1306,7 @@ bool CylinderMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
 	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
 	key.texel_size_bits = _float_to_canonical_bits(texel_size);
 
-	r_key.resize(sizeof(KeyData));
-	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
-	return true;
+	return _pack_shared_key(r_key, key);
 }
 
 void CylinderMesh::_create_mesh_array(Array &p_arr) const {
@@ -1862,9 +1886,7 @@ bool PrismMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
 	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
 	key.texel_size_bits = _float_to_canonical_bits(texel_size);
 
-	r_key.resize(sizeof(KeyData));
-	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
-	return true;
+	return _pack_shared_key(r_key, key);
 }
 
 void PrismMesh::_create_mesh_array(Array &p_arr) const {
@@ -2259,9 +2281,7 @@ bool SphereMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
 	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
 	key.texel_size_bits = _float_to_canonical_bits(texel_size);
 
-	r_key.resize(sizeof(KeyData));
-	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
-	return true;
+	return _pack_shared_key(r_key, key);
 }
 
 void SphereMesh::_create_mesh_array(Array &p_arr) const {
@@ -2515,9 +2535,7 @@ bool TorusMesh::_get_shared_mesh_key(Vector<uint8_t> &r_key) const {
 	key.uv2_padding_bits = _float_to_canonical_bits(get_uv2_padding());
 	key.texel_size_bits = _float_to_canonical_bits(texel_size);
 
-	r_key.resize(sizeof(KeyData));
-	memcpy(r_key.ptrw(), &key, sizeof(KeyData));
-	return true;
+	return _pack_shared_key(r_key, key);
 }
 
 void TorusMesh::_create_mesh_array(Array &p_arr) const {
