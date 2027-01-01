@@ -205,15 +205,20 @@ void SceneTree::flush_transform_notifications() {
 		return;
 	}
 
-	SelfList<Node>::List local_list;
+	thread_local LocalVector<Node *> pool;
+	LocalVector<Node *> nodes;
+	SWAP(nodes, pool);
+	nodes.clear();
 	while (SelfList<Node> *n = xform_change_list.first()) {
+		nodes.push_back(n->self());
 		xform_change_list.remove(n);
-		local_list.add(n);
 	}
-	while (SelfList<Node> *n = local_list.first()) {
-		Node *node = n->self();
-		local_list.remove(n);
+	for (Node *node : nodes) {
 		node->notification(NOTIFICATION_TRANSFORM_CHANGED);
+	}
+	nodes.clear();
+	if (nodes.get_capacity() > pool.get_capacity()) {
+		SWAP(nodes, pool);
 	}
 }
 

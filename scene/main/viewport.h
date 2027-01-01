@@ -301,6 +301,14 @@ private:
 	StringName unhandled_input_group;
 	StringName unhandled_key_input_group;
 
+public:
+	_FORCE_INLINE_ const StringName &get_input_group() const { return input_group; }
+	_FORCE_INLINE_ const StringName &get_shortcut_input_group() const { return shortcut_input_group; }
+	_FORCE_INLINE_ const StringName &get_unhandled_input_group() const { return unhandled_input_group; }
+	_FORCE_INLINE_ const StringName &get_unhandled_key_input_group() const { return unhandled_key_input_group; }
+
+private:
+
 	void _update_audio_listener_2d();
 
 	bool disable_3d = false;
